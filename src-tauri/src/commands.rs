@@ -1068,7 +1068,7 @@ pub fn problem_report(state: State<'_, AppState>) -> CmdResult<String> {
                 h.at.format("%Y-%m-%d %H:%M"),
                 h.outcome,
                 h.code,
-                h.message.as_deref().unwrap_or("")
+                short(h.message.as_deref().unwrap_or(""), 120)
             )
             .trim_end()
             .to_string()
@@ -1079,6 +1079,14 @@ pub fn problem_report(state: State<'_, AppState>) -> CmdResult<String> {
         lines.extend(errors);
     }
     Ok(lines.join("\n"))
+}
+
+/// Le rapport part dans l'adresse d'un formulaire GitHub, dont la longueur est limitée.
+fn short(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
 }
 
 /// Nom du système, sans rien d'identifiant.
