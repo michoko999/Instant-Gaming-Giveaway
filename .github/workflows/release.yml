@@ -14,10 +14,10 @@ on:
         type: boolean
         default: false
 
+# Lecture seule par défaut : seules les étapes qui publient peuvent écrire (pas la compilation,
+# qui exécute du code venu des dépendances).
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   prepare:
@@ -25,6 +25,8 @@ jobs:
     # Lancement manuel : uniquement depuis main.
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # voir aussi les releases en brouillon
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -35,8 +37,13 @@ jobs:
         run: |
           app="v$(node -p "require('./package.json').version")"
           conf="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          echo "package.json=${app} tauri.conf.json=${conf} ref=${GITHUB_REF_NAME}"
-          test "$app" = "$conf"
+          # Celle que l'application compare à la dernière release pour se mettre à jour.
+          cargo="v$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          echo "package.json=${app} tauri.conf.json=${conf} Cargo.toml=${cargo} ref=${GITHUB_REF_NAME}"
+          if [ "$app" != "$conf" ] || [ "$app" != "$cargo" ]; then
+            echo "::error::La version doit être la même dans package.json, tauri.conf.json et Cargo.toml."
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             test "$app" = "$GITHUB_REF_NAME"
           fi
@@ -52,10 +59,16 @@ jobs:
             exit 1
           fi
 
+  checks:
+    name: Vérifications
+    needs: prepare
+    uses: ./.github/workflows/checks.yml
+
   windows:
     name: Windows (exe et installateur)
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -91,6 +104,7 @@ jobs:
     name: AppImage Linux
     needs: prepare
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -127,8 +141,12 @@ jobs:
 
   publish:
     name: Publication
-    needs: [prepare, windows, linux]
+    needs: [prepare, checks, windows, linux]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -147,7 +165,7 @@ jobs:
           echo "windows=$(sha256sum GiveawayIG.exe | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "linux=$(sha256sum GiveawayIG-x86_64.AppImage | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      # Preuve publique que les deux fichiers ont été compilés ici, depuis ce commit.
+      # Preuve publique que les fichiers ont été compilés ici, depuis ce commit.
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
@@ -261,4 +279,5 @@ jobs:
     uses: ./.github/workflows/winget.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
-    secrets: inherit
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

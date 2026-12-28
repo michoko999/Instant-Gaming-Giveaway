@@ -8,6 +8,7 @@
     "dev": "node scripts/prepare-assets.mjs && vite",
     "build": "node scripts/prepare-assets.mjs && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test scripts/i18n.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
