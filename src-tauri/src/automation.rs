@@ -298,6 +298,18 @@ pub fn popup_allowed(url: &Url) -> bool {
             .unwrap_or(false)
 }
 
+/// La fenêtre Instant Gaming peut-elle aller à cette adresse ? Jamais vers l'interface de
+/// l'application (qui, elle, a accès aux commandes), ni vers les fichiers de l'ordinateur.
+fn navigation_allowed(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" | "asset" | "ipc" | "file" => false,
+        "http" | "https" => !url
+            .host_str()
+            .is_some_and(|h| h == "localhost" || h.ends_with(".localhost")),
+        _ => true,
+    }
+}
+
 /// Hôtes autorisés pour la photo de profil (CDN d'Instant Gaming).
 pub fn avatar_host_allowed(host: &str) -> bool {
     ["gaming-cdn.com", "instant-gaming.com"]
@@ -409,7 +421,7 @@ pub fn open_ig(
                 }
                 return false;
             }
-            true
+            navigation_allowed(url)
         })
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
@@ -565,5 +577,29 @@ mod tests {
     #[test]
     fn tokens_differ() {
         assert_ne!(new_token(), new_token());
+    }
+
+    #[test]
+    fn instant_gaming_window_never_loads_the_app_or_local_files() {
+        let allowed = |u: &str| navigation_allowed(&Url::parse(u).unwrap());
+        for url in [
+            "tauri://localhost/",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/",
+            "http://ipc.localhost/get_overview",
+            "http://localhost:1420/",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(!allowed(url), "{url}");
+        }
+        for url in [
+            "https://www.instant-gaming.com/fr/giveaway/ABC",
+            "https://accounts.google.com/o/oauth2",
+            "https://localhost.example.com/",
+            "about:blank",
+            "mailto:support@example.com",
+        ] {
+            assert!(allowed(url), "{url}");
+        }
     }
 }
