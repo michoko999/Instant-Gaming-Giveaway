@@ -246,9 +246,10 @@ impl Store {
             .len()
     }
 
-    /// Supprime tout ce qui concerne un compte (marques et historique).
+    /// Supprime tout ce qui concerne un compte (marques, historique et gains).
     pub fn forget_account_data(&mut self, account: &str) {
         self.history.retain(|h| h.account_id() != account);
+        self.meta.wins.retain(|w| w.account != account);
         for g in &mut self.giveaways {
             g.marks.remove(account);
         }
@@ -366,22 +367,36 @@ impl Store {
         }
     }
 
-    /// Codes à traiter lors d'une session du compte actif, dans l'ordre de la liste.
+    /// Codes à traiter lors d'une session du compte actif.
     pub fn session_queue(&self, now: DateTime<Utc>) -> Vec<String> {
         let account = self.accounts.active().id.clone();
         self.session_queue_for(&account, now)
     }
 
-    /// Codes à traiter lors d'une session d'un compte donné.
+    /// Codes à traiter lors d'une session d'un compte donné : dans l'ordre de la liste, puis ceux
+    /// qui ont échoué la dernière fois, puis ceux déjà faits ce mois-ci (s'ils sont gardés).
+    /// Sans cela, quelques pages en erreur en tête de liste arrêteraient chaque session au même
+    /// endroit, et la limite par session reprendrait toujours les mêmes concours.
     pub fn session_queue_for(&self, account: &str, now: DateTime<Utc>) -> Vec<String> {
-        self.giveaways
+        let mut queue: Vec<(u8, &Giveaway)> = self
+            .giveaways
             .iter()
             .filter(|g| g.status == Status::Active && !g.ignored)
-            .filter(|g| {
-                !(self.settings.skip_done_this_month && Self::done_this_month(g, account, now))
+            .map(|g| {
+                let last = g.marks.get(account).and_then(|m| m.outcome);
+                let rank = if Self::done_this_month(g, account, now) {
+                    2
+                } else if matches!(last, Some(Outcome::Error | Outcome::Captcha)) {
+                    1
+                } else {
+                    0
+                };
+                (rank, g)
             })
-            .map(|g| g.code.clone())
-            .collect()
+            .filter(|(rank, _)| !(self.settings.skip_done_this_month && *rank == 2))
+            .collect();
+        queue.sort_by_key(|(rank, _)| *rank);
+        queue.into_iter().map(|(_, g)| g.code.clone()).collect()
     }
 
     pub fn counts(&self, now: DateTime<Utc>) -> Counts {
@@ -429,7 +444,7 @@ impl Store {
                     .wins
                     .iter()
                     .chain(found.iter())
-                    .any(|x| same(x) && x.product_url == w.product_url)
+                    .any(|x| same(x) && same_product(&x.product_url, &w.product_url))
                 {
                     continue;
                 }
@@ -487,8 +502,12 @@ impl Store {
                 g.checked_at = Some(now);
                 return;
             }
+            // Une participation réussie ce mois-ci n'est jamais effacée par une erreur ou par
+            // une page simplement rouverte.
+            let already_done = Self::done_this_month(g, account, now);
             let mark = g.marks.entry(account.to_string()).or_default();
             match outcome {
+                Outcome::Opened if already_done => {}
                 Outcome::Participated | Outcome::Already | Outcome::Opened => {
                     mark.participated_at = Some(now);
                     mark.outcome = Some(outcome);
@@ -497,12 +516,6 @@ impl Store {
                     }
                 }
                 Outcome::Captcha | Outcome::Error | Outcome::Login => {
-                    // Ne pas effacer une participation déjà réussie ce mois-ci.
-                    let already_done = mark.outcome.map(|o| o.done_for_month()).unwrap_or(false)
-                        && mark
-                            .participated_at
-                            .map(|at| same_month(at, now))
-                            .unwrap_or(false);
                     if !already_done {
                         mark.outcome = Some(outcome);
                     }
@@ -574,6 +587,18 @@ fn winner_is(account: &Account, winner: &crate::checker::Winner) -> bool {
             .map(|name| !name.is_empty() && name.eq_ignore_ascii_case(&winner.nickname))
             .unwrap_or(false),
     }
+}
+
+/// Même jeu ? L'adresse change avec la langue (`…/fr/20755-acheter-…`, `…/en/20755-buy-…`), pas
+/// son numéro.
+fn same_product(a: &Option<String>, b: &Option<String>) -> bool {
+    fn id(url: &Option<String>) -> Option<&str> {
+        let slug = url.as_deref()?.trim_end_matches('/').rsplit('/').next()?;
+        slug.split('-')
+            .next()
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+    a == b || (id(a).is_some() && id(a) == id(b))
 }
 
 /// Nom lisible d'un jeu à partir de l'adresse de sa page :
@@ -1305,5 +1330,66 @@ mod tests {
         assert_eq!(store.history.len(), 1);
         assert!(store.damaged.is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_giveaways_go_last_and_done_ones_after_them() {
+        let mut store = Store::in_memory();
+        let now = Utc::now();
+        for code in ["E1", "DONE", "E2", "C1", "NEW"] {
+            store.merge_codes(&[(code.into(), "s".into())], now);
+            store.set_status(code, Status::Active, now);
+        }
+        for (code, outcome) in [
+            ("E1", Outcome::Error),
+            ("E2", Outcome::Error),
+            ("C1", Outcome::Captcha),
+            ("DONE", Outcome::Participated),
+        ] {
+            store.record(MAIN_ACCOUNT, code, outcome, SessionMode::Auto, None, now);
+        }
+        assert_eq!(store.session_queue(now), vec!["NEW", "E1", "E2", "C1"]);
+        store.settings.skip_done_this_month = false;
+        assert_eq!(
+            store.session_queue(now),
+            vec!["NEW", "E1", "E2", "C1", "DONE"]
+        );
+    }
+
+    #[test]
+    fn reopening_a_page_keeps_the_participation() {
+        let mut store = Store::in_memory();
+        let now = Utc::now();
+        store.merge_codes(&[("A".into(), "s".into())], now);
+        store.set_status("A", Status::Active, now);
+        for (outcome, mode) in [
+            (Outcome::Participated, SessionMode::Auto),
+            (Outcome::Opened, SessionMode::Manual),
+        ] {
+            store.record(MAIN_ACCOUNT, "A", outcome, mode, None, now);
+        }
+        assert!(store.session_queue(now).is_empty());
+    }
+
+    #[test]
+    fn a_win_is_not_announced_again_in_another_language() {
+        use crate::checker::Winner;
+        let mut store = Store::in_memory();
+        let now = Utc::now();
+        store.accounts.get_mut(MAIN_ACCOUNT).unwrap().name = Some("Moi".into());
+        let mut wins = |path: &str| {
+            let winner = Winner {
+                nickname: "Moi".into(),
+                profile: None,
+                product_url: Some(format!("https://www.instant-gaming.com/{path}")),
+            };
+            store.record_wins("X", &[winner], now).len()
+        };
+        assert_eq!(wins("fr/20755-acheter-assetto-corsa-rally-pc-steam/"), 1);
+        assert_eq!(wins("en/20755-buy-assetto-corsa-rally-pc-steam/"), 0);
+        // Un autre jeu : un autre gain.
+        assert_eq!(wins("en/9-buy-elden-ring-pc-steam/"), 1);
+        store.forget_account_data(MAIN_ACCOUNT);
+        assert!(store.meta.wins.is_empty());
     }
 }

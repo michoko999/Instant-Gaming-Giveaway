@@ -779,6 +779,7 @@ pub async fn remove_account(app: AppHandle, id: String) -> CmdResult<()> {
     store.accounts.sanitize();
     store.save_accounts().map_err(|e| e.to_string())?;
     store.save_giveaways().map_err(|e| e.to_string())?;
+    store.save_meta().map_err(|e| e.to_string())?;
     store.save_history().map_err(|e| e.to_string())
 }
 
