@@ -961,6 +961,7 @@ pub fn restore_backup(app: AppHandle, id: String) -> CmdResult<()> {
     let _store = state.store.lock().map_err(lock_err)?;
     backup::restore(&state.paths.data, &id, env!("CARGO_PKG_VERSION"))?;
     automation::close_ig(&app);
+    state.release_data();
     app.restart();
 }
 

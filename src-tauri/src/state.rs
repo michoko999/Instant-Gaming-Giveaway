@@ -1,9 +1,10 @@
 //! État partagé de l'application et emplacement des données.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde::Serialize;
@@ -20,6 +21,8 @@ pub const PORTABLE_DIR: &str = "GiveawayIG-data";
 const RESET_MARKER: &str = "reset-webview";
 /// Dossiers à supprimer au prochain démarrage (profils de comptes retirés encore occupés).
 const PENDING_DELETE: &str = "pending-delete.txt";
+/// Fichier verrouillé tant que l'application utilise le dossier de données.
+const LOCK_FILE: &str = "app.lock";
 /// Profils de navigation des comptes ajoutés (le premier compte garde `webview`).
 const PROFILES_DIR: &str = "profiles";
 
@@ -192,6 +195,40 @@ fn is_writable_dir(dir: &Path) -> bool {
     ok
 }
 
+/// Verrou du dossier de données.
+#[derive(Debug)]
+pub enum DataLock {
+    /// À nous tant que le fichier reste ouvert (le système le libère même après un plantage).
+    Held(File),
+    /// Une autre fenêtre de l'application utilise déjà ce dossier.
+    Busy,
+    /// Verrou impossible ici (certains disques réseau) : on continue sans.
+    Unavailable,
+}
+
+/// Réserve le dossier de données. Chaque instance garde tout en mémoire et réécrit les fichiers
+/// en entier : deux instances sur le même dossier effaceraient mutuellement leur suivi.
+/// `wait` laisse à l'ancienne instance le temps de se fermer (mise à jour, restauration).
+pub fn lock_data(data: &Path, wait: Duration) -> DataLock {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join(LOCK_FILE));
+    let Ok(file) = file else {
+        return DataLock::Unavailable;
+    };
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return DataLock::Held(file),
+            Err(TryLockError::Error(_)) => return DataLock::Unavailable,
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return DataLock::Busy,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
 pub fn http_client() -> Client {
     Client::builder()
         .user_agent(USER_AGENT)
@@ -217,10 +254,12 @@ pub struct AppState {
     pub ig_account: Mutex<Option<String>>,
     /// Vérification de connexion en cours (fenêtre Instant Gaming occupée).
     pub probing: AtomicBool,
+    /// Verrou du dossier de données, gardé pendant toute la vie de l'application.
+    data_lock: Mutex<Option<File>>,
 }
 
 impl AppState {
-    pub fn new(paths: AppPaths, store: Store) -> AppState {
+    pub fn new(paths: AppPaths, store: Store, data_lock: Option<File>) -> AppState {
         AppState {
             paths,
             store: Mutex::new(store),
@@ -232,6 +271,24 @@ impl AppState {
             ig_hide_on_close: AtomicBool::new(false),
             ig_account: Mutex::new(None),
             probing: AtomicBool::new(false),
+            data_lock: Mutex::new(data_lock),
+        }
+    }
+
+    /// Libère le dossier de données juste avant de lancer l'instance qui prend la suite.
+    pub fn release_data(&self) {
+        if let Ok(mut lock) = self.data_lock.lock() {
+            *lock = None;
+        }
+    }
+
+    /// Reprend le dossier de données si l'autre instance n'a pas pu être lancée.
+    pub fn retake_data(&self) {
+        if let (Ok(mut lock), DataLock::Held(file)) = (
+            self.data_lock.lock(),
+            lock_data(&self.paths.data, Duration::ZERO),
+        ) {
+            *lock = Some(file);
         }
     }
 
@@ -305,5 +362,29 @@ mod tests {
             ),
             Some(PathBuf::from("/opt/app"))
         );
+    }
+
+    #[test]
+    fn a_data_folder_belongs_to_one_instance() {
+        let dir = std::env::temp_dir().join(format!("giveaway-ig-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = lock_data(&dir, Duration::ZERO);
+        assert!(matches!(first, DataLock::Held(_)));
+        assert!(matches!(lock_data(&dir, Duration::ZERO), DataLock::Busy));
+        // L'ancienne instance se ferme pendant que la nouvelle attend.
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            drop(first);
+        });
+        assert!(matches!(
+            lock_data(&dir, Duration::from_secs(5)),
+            DataLock::Held(_)
+        ));
+        closing.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(
+            lock_data(&dir, Duration::ZERO),
+            DataLock::Unavailable
+        ));
     }
 }

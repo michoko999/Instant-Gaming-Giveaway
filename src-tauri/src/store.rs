@@ -685,6 +685,15 @@ pub fn same_month(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     a.year() == b.year() && a.month() == b.month()
 }
 
+/// Langue enregistrée, lue sans rien modifier (les données appartiennent à une autre instance).
+pub fn saved_language(dir: &Path) -> String {
+    fs::read(dir.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Settings>(without_bom(&bytes)).ok())
+        .unwrap_or_default()
+        .language
+}
+
 /// Contenu d'un fichier de données ; `None` s'il n'existe pas encore.
 /// Sous Windows, un antivirus ou une synchronisation peut le bloquer un instant : on réessaie.
 fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
