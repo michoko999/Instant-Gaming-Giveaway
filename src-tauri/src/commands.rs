@@ -950,9 +950,9 @@ pub fn list_backups(state: State<'_, AppState>) -> Vec<BackupInfo> {
 #[tauri::command]
 pub fn restore_backup(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.session_running() || state.busy.load(Ordering::SeqCst) {
-        return Err("restore-busy".into());
-    }
+    // Ni session, ni vérification, ni synchronisation, et aucune ne peut démarrer entre-temps.
+    let _busy = BusyGuard::acquire(&state).map_err(|_| "restore-busy".to_string())?;
+    let _guard = ProbeGuard::acquire(&state).map_err(|_| "restore-busy".to_string())?;
     // Le verrou reste pris jusqu'au redémarrage : plus rien n'écrit les fichiers entre-temps.
     let _store = state.store.lock().map_err(lock_err)?;
     backup::restore(&state.paths.data, &id, env!("CARGO_PKG_VERSION"))?;
