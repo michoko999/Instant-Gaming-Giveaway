@@ -278,12 +278,24 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     exe.with_file_name(format!("{name}{suffix}"))
 }
 
+/// Écrit un fichier et attend qu'il soit vraiment sur le disque : une coupure de courant juste
+/// après la mise à jour ne doit pas laisser une application vide.
+fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::File::create(path)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .map_err(|_| "update-write".to_string())
+}
+
 /// Remplace l'exécutable `exe` (en cours d'utilisation) par `bytes`. En cas d'échec,
 /// l'ancien exécutable est remis en place.
 pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let staged = sibling(exe, ".new");
     let old = sibling(exe, ".old");
-    std::fs::write(&staged, bytes).map_err(|_| "update-write".to_string())?;
+    if let Err(error) = write_durably(&staged, bytes) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(error);
+    }
     #[cfg(unix)]
     {
         // L'AppImage doit rester exécutable.
@@ -314,7 +326,7 @@ pub fn stage_setup(data: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     let dir = downloads_dir(data);
     std::fs::create_dir_all(&dir).map_err(|_| "update-write".to_string())?;
     let path = dir.join(SETUP_ASSET);
-    std::fs::write(&path, bytes).map_err(|_| "update-write".to_string())?;
+    write_durably(&path, bytes)?;
     Ok(path)
 }
 

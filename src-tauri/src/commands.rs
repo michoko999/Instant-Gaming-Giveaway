@@ -880,13 +880,20 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         }
     })
     .await?;
+    // Le téléchargement peut durer plusieurs minutes : une session a pu commencer entre-temps, et
+    // remplacer l'application la couperait net. Ce garde empêche aussi d'en démarrer une.
+    let _guard = ProbeGuard::acquire(&state).map_err(|_| "update-busy".to_string())?;
+    let launch = |command: &mut std::process::Command| -> CmdResult<()> {
+        state.release_data();
+        command.spawn().map(|_| ()).map_err(|_| {
+            state.retake_data();
+            "update-restart".to_string()
+        })
+    };
     if kind == update::Kind::WindowsSetup {
         // Version installée : le nouvel installateur fait la mise à jour puis relance l'appli.
         let setup = update::stage_setup(&state.paths.data, &bytes)?;
-        std::process::Command::new(&setup)
-            .args(update::SETUP_ARGS)
-            .spawn()
-            .map_err(|_| "update-restart".to_string())?;
+        launch(std::process::Command::new(&setup).args(update::SETUP_ARGS))?;
     } else {
         // L'exe portable sous Windows, le fichier .AppImage sous Linux.
         let exe = target;
@@ -895,7 +902,7 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         if let Some(dir) = exe.parent() {
             relaunch.current_dir(dir);
         }
-        relaunch.spawn().map_err(|_| "update-restart".to_string())?;
+        launch(&mut relaunch)?;
     }
     automation::close_ig(&app);
     app.exit(0);
