@@ -4,7 +4,7 @@
   import TopBar from './lib/TopBar.svelte';
   import Icon from './lib/Icon.svelte';
   import { api, events } from './lib/api';
-  import { app, boot, fail, t } from './lib/state.svelte';
+  import { app, boot, fail, refreshOnNewDay, t } from './lib/state.svelte';
   import Onboarding from './screens/Onboarding.svelte';
   import Home from './screens/Home.svelte';
   import Session from './screens/Session.svelte';
@@ -13,8 +13,21 @@
   import History from './screens/History.svelte';
   import Settings from './screens/Settings.svelte';
 
+  let bootFailed = $state(false);
+  async function start() {
+    bootFailed = false;
+    try {
+      await boot();
+    } catch (e) {
+      bootFailed = true;
+      fail(e);
+    }
+  }
+
   onMount(() => {
-    boot().catch(fail);
+    start();
+    const timer = setInterval(refreshOnNewDay, 60_000);
+    return () => clearInterval(timer);
   });
 
   const withNav = $derived(['home', 'giveaways', 'history', 'settings'].includes(app.screen));
@@ -81,7 +94,13 @@
 
   <main class="content">
     {#if app.screen === 'loading'}
-      <div class="loading"><span class="serif">{t('common.loading')}</span></div>
+      <div class="loading">
+        {#if bootFailed}
+          <button type="button" class="btn btn-lg" onclick={start}><Icon name="refresh" size={16} />{t('common.retry')}</button>
+        {:else}
+          <span class="serif">{t('common.loading')}</span>
+        {/if}
+      </div>
     {:else if app.screen === 'onboarding'}
       <Onboarding />
     {:else if app.screen === 'home'}
@@ -101,7 +120,7 @@
 </div>
 
 {#if app.toast}
-  <div class="toast glass" class:error={app.toast.tone === 'error'} role="status">
+  <div class="toast glass" class:error={app.toast.tone === 'error'} role={app.toast.tone === 'error' ? 'alert' : 'status'}>
     <span>{app.toast.text}</span>
     <button type="button" class="btn btn-sm btn-quiet icon-btn" aria-label={t('common.close')} onclick={() => (app.toast = null)}>
       <Icon name="close" size={14} />

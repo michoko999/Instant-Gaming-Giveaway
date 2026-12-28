@@ -2,21 +2,13 @@
   import Avatar from '../lib/Avatar.svelte';
   import Icon from '../lib/Icon.svelte';
   import Ring from '../lib/Ring.svelte';
-  import { api, type Outcome, type SessionAction } from '../lib/api';
-  import { accountName, activeAccount, app, clockTime, duration, endMulti, fail, nextAccountNow, shortMessage, t } from '../lib/state.svelte';
+  import { api, type Outcome } from '../lib/api';
+  import { accountName, activeAccount, app, clockTime, controlSession as control, duration, endMulti, fail, nextAccountNow, shortMessage, t } from '../lib/state.svelte';
 
   const s = $derived(app.session);
   const manual = $derived(s?.mode === 'manual');
   const paused = $derived(s?.state === 'paused');
   const needsLogin = $derived(s?.state === 'login');
-
-  async function control(action: SessionAction) {
-    try {
-      await api.sessionControl(action);
-    } catch (e) {
-      fail(e);
-    }
-  }
 
   function showPage() {
     api.showIgWindow().catch(fail);

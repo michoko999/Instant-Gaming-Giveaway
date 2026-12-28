@@ -19,6 +19,7 @@
     switchAccount,
     t,
     reportProblem,
+    shortMessage,
     toast,
     verifyLogin,
     SAFE_MIN_DELAY,
@@ -296,6 +297,9 @@
               <span class="stack min0">
                 <span class="mono src">{source.name}</span>
                 <span class="faint small ellipsis">{source.url}</span>
+                {#if source.enabled && app.sourceErrors[source.id]}
+                  <span class="small problem">{shortMessage(app.sourceErrors[source.id])}</span>
+                {/if}
               </span>
               <div class="row">
                 {#if !source.builtin}
@@ -540,6 +544,9 @@
   }
   .small {
     font-size: 12px;
+  }
+  .problem {
+    color: var(--coral);
   }
   .foot {
     margin: 0 0 8px;

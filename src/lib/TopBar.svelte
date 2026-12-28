@@ -35,7 +35,7 @@
     <img src="/panda.png" alt="" class="logo" />
     <span class="serif name">Giveaway IG</span>
   </div>
-  <nav aria-label="Navigation" class="nav glass">
+  <nav class="nav glass">
     {#each links as link (link.screen)}
       <button
         type="button"

@@ -125,7 +125,11 @@ export interface Overview {
   /** Fichier seul, installateur Windows ou Scoop. */
   setup: 'portable' | 'installed' | 'scoop';
   sessionRunning: boolean;
+  /** Progression de la session en cours (interface rechargée pendant une session). */
+  session: Progress | null;
   busy: boolean;
+  /** Fichiers de données abîmés trouvés au démarrage (une copie .bak a été gardée). */
+  damagedFiles: string[];
 }
 
 export interface Giveaway {
@@ -201,6 +205,8 @@ export interface CheckReport {
   active: number;
   ended: number;
   unknown: number;
+  /** Site injoignable, ou pages devenues illisibles. */
+  problem: 'site-unreachable' | 'site-changed' | null;
 }
 
 export interface ImportReport {
@@ -277,6 +283,8 @@ export const events = {
   sessionLog: (cb: (l: LogEntry) => void): Promise<UnlistenFn> => listen<LogEntry>('session-log', (e) => cb(e.payload)),
   sessionFinished: (cb: (s: SessionSummary) => void): Promise<UnlistenFn> =>
     listen<SessionSummary>('session-finished', (e) => cb(e.payload)),
+  /** Les données n'ont pas pu être écrites sur le disque. */
+  saveFailed: (cb: () => void): Promise<UnlistenFn> => listen('save-failed', () => cb()),
   checkProgress: (cb: (c: CheckProgress) => void): Promise<UnlistenFn> =>
     listen<CheckProgress>('check-progress', (e) => cb(e.payload)),
   updateProgress: (cb: (p: UpdateProgress) => void): Promise<UnlistenFn> =>

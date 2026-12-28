@@ -52,7 +52,6 @@ export const fr = {
   'session.keys': 'Raccourcis : Espace pour mettre en pause, → pour passer, Échap pour arrêter.',
   'gw.new': 'Nouveau',
   'gw.newCount': '{n} nouveau concours|{n} nouveaux concours',
-  'common.back': 'Retour',
   'common.close': 'Fermer',
   'common.retry': 'Réessayer',
   'common.loading': 'Chargement…',
@@ -125,8 +124,6 @@ export const fr = {
   'home.emptyB': 'pour le moment.',
   'home.leadAuto':
     "En mode automatique, l'application participe pour toi, une page après l'autre. Tu n'interviens que si une vérification est demandée.",
-  'home.leadManual':
-    "Les concours s'ouvrent un par un dans la fenêtre Instant Gaming. Clique sur « Participer » : l'application passe au suivant dès qu'elle le détecte.",
   'home.leadDone': 'Tu as participé à tous les concours actifs ce mois-ci. Reviens le mois prochain !',
   'home.leadEmpty': 'Mets à jour la liste pour récupérer les derniers concours.',
   'home.connectHint': 'Connecte ton compte Instant Gaming pour activer la participation automatique.',
@@ -198,7 +195,6 @@ export const fr = {
   'gw.pasteAdded': '{added} nouveaux concours ajoutés ({found} trouvés).',
   'gw.pasteNone': 'Aucun lien de concours Instant Gaming trouvé.',
   'gw.imported': '{added} nouveaux concours importés ({found} trouvés).',
-  'gw.synced': '{added} nouveaux concours, {total} au total.',
   'gw.lastParticipation': 'Participé {when}',
   'gw.neverParticipated': 'Jamais participé',
   'gw.open': 'Ouvrir',
@@ -226,8 +222,6 @@ export const fr = {
   'set.modeManual': 'Manuel',
   'set.delay': 'Temps par concours',
   'set.delayHint': 'Pause entre deux concours.',
-  'set.account': 'Compte Instant Gaming',
-  'set.accountConnected': 'Connecté dans la fenêtre intégrée',
   'set.accountDisconnected': 'Non connecté',
   'set.login': 'Se connecter',
   'set.verify': 'Vérifier',
@@ -299,6 +293,17 @@ export const fr = {
   'error.update-write': 'Impossible de remplacer l\'application dans ce dossier. Télécharge la nouvelle version depuis la page.',
   'error.update-restart': 'Mise à jour installée : relance l\'application.',
   'session.safe': 'Mode prudent',
+  'error.source-timeout': 'délai dépassé',
+  'error.source-connect': 'connexion impossible',
+  'error.source-network': 'erreur réseau',
+  'error.source-json': 'fichier JSON illisible',
+  'error.source-empty': 'aucun concours trouvé : la page a peut-être changé',
+  'error.source-too-big': 'réponse trop volumineuse',
+  'error.site-unreachable': 'Instant Gaming ne répond pas ou bloque les demandes : la vérification s\'est arrêtée. Réessaie plus tard.',
+  'error.site-changed': 'Aucune page n\'a pu être lue : Instant Gaming a peut-être changé son site. Regarde si une nouvelle version de l\'application est disponible.',
+  'error.save-failed': 'Impossible d\'enregistrer tes données. Vérifie l\'espace disque et l\'accès au dossier de données.',
+  'sync.failed': 'Listes non récupérées : {list}',
+  'data.damaged': 'Un fichier de données était abîmé ({files}). Ce qui était lisible a été gardé, et une copie .bak est dans le dossier de données.',
 };
 
 export type DictKey = keyof typeof fr;
