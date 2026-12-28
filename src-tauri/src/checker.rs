@@ -1,11 +1,14 @@
 //! Vérification de l'état des concours en lisant leur page publique.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use reqwest::Client;
+use reqwest::{Client, Response, StatusCode};
+use tokio::time::Instant;
 
 use crate::model::Status;
+use crate::sources::read_text;
 
 /// Textes affichés par Instant Gaming selon la langue de la page :
 /// (langue, concours terminé, concours ouvert).
@@ -37,6 +40,12 @@ const MARKERS: [(&str, &str, &str); 7] = [
 
 /// Nombre de pages vérifiées en même temps (volontairement modeste pour ne pas surcharger le site).
 pub const CONCURRENCY: usize = 4;
+/// Après ce nombre de pages injoignables d'affilée, la vérification s'arrête : avec un site en
+/// panne, attendre chaque page prendrait des dizaines de minutes.
+const MAX_FAILURES: usize = 8;
+/// Attente quand le site demande de ralentir (429) sans préciser de durée, et attente maximale.
+const SLOW_DOWN: Duration = Duration::from_secs(5);
+const MAX_SLOW_DOWN: Duration = Duration::from_secs(30);
 
 pub fn giveaway_url(lang: &str, code: &str) -> String {
     format!("https://www.instant-gaming.com/{lang}/giveaway/{code}")
@@ -166,46 +175,88 @@ fn balanced_array(text: &str) -> Option<&str> {
 pub struct PageCheck {
     pub status: Status,
     pub winners: Vec<Winner>,
+    /// Le site a répondu normalement (même si l'état du concours n'a pas pu être lu).
+    pub reached: bool,
 }
 
-pub async fn check_one(client: &Client, lang: &str, code: &str) -> PageCheck {
-    let url = giveaway_url(lang, code);
-    for attempt in 0..2 {
-        match client.get(&url).send().await {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                if status == 429 && attempt == 0 {
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                    continue;
-                }
-                return match response.text().await {
-                    Ok(body) => PageCheck {
-                        status: classify(status, &body),
-                        winners: parse_winners(&body),
-                    },
-                    Err(_) => PageCheck::default(),
-                };
-            }
+/// Durée d'attente demandée par le site (`Retry-After`, en secondes).
+fn retry_after(response: &Response) -> Duration {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.trim().parse().ok())
+        .map_or(SLOW_DOWN, Duration::from_secs)
+}
+
+/// `resume_at` est commun à toutes les pages : quand le site demande de ralentir, elles
+/// attendent toutes, au lieu de continuer à trois pendant qu'une seule patiente.
+async fn check_one(client: &Client, url: &str, resume_at: &Mutex<Instant>) -> PageCheck {
+    for attempt in 0..3 {
+        let resume = resume_at.lock().map_or_else(|_| Instant::now(), |at| *at);
+        tokio::time::sleep_until(resume).await;
+        let response = match client.get(url).send().await {
+            Ok(response) => response,
             Err(e) if e.is_timeout() && attempt == 0 => continue,
             Err(_) => return PageCheck::default(),
+        };
+        let status = response.status();
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let wait = retry_after(&response);
+            if wait > MAX_SLOW_DOWN {
+                return PageCheck::default();
+            }
+            if let Ok(mut at) = resume_at.lock() {
+                *at = (*at).max(Instant::now() + wait);
+            }
+            continue;
         }
+        let Ok(body) = read_text(response).await else {
+            return PageCheck::default();
+        };
+        return PageCheck {
+            status: classify(status.as_u16(), &body),
+            winners: parse_winners(&body),
+            reached: status.is_success()
+                || matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE),
+        };
     }
     PageCheck::default()
 }
 
 /// Vérifie une liste de codes ; `on_result` est appelé après chaque page.
-pub async fn check_all<F>(client: &Client, lang: &str, codes: Vec<String>, mut on_result: F)
+/// Renvoie `false` si la vérification a été abandonnée parce que le site ne répond pas.
+pub async fn check_all<F>(client: &Client, lang: &str, codes: Vec<String>, on_result: F) -> bool
 where
     F: FnMut(&str, PageCheck),
 {
-    let mut results = stream::iter(codes.into_iter().map(|code| async move {
-        let page = check_one(client, lang, &code).await;
+    let pages = codes
+        .into_iter()
+        .map(|code| (giveaway_url(lang, &code), code))
+        .collect();
+    check_pages(client, pages, on_result).await
+}
+
+/// Vérifie des pages, données par (adresse, code).
+async fn check_pages<F>(client: &Client, pages: Vec<(String, String)>, mut on_result: F) -> bool
+where
+    F: FnMut(&str, PageCheck),
+{
+    let resume_at = Mutex::new(Instant::now());
+    let resume_at = &resume_at;
+    let mut results = stream::iter(pages.into_iter().map(|(url, code)| async move {
+        let page = check_one(client, &url, resume_at).await;
         (code, page)
     }))
     .buffer_unordered(CONCURRENCY);
+    let mut failures = 0;
     while let Some((code, page)) = results.next().await {
+        failures = if page.reached { 0 } else { failures + 1 };
         on_result(&code, page);
+        if failures >= MAX_FAILURES {
+            return false;
+        }
     }
+    true
 }
 
 #[cfg(test)]
@@ -264,5 +315,122 @@ mod tests {
             giveaway_url("pl", "PIVI"),
             "https://www.instant-gaming.com/pl/giveaway/PIVI"
         );
+    }
+
+    /// Petit serveur HTTP local ; `reply(n)` donne la réponse à la n-ième demande (vide : le
+    /// serveur ne répond pas).
+    fn serve(reply: fn(usize) -> &'static str) -> (String, std::sync::Arc<Mutex<usize>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = std::sync::Arc::new(Mutex::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            let mut silent = Vec::new();
+            for mut socket in listener.incoming().flatten() {
+                let _ = socket.read(&mut [0; 2048]);
+                let n = {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    *n
+                };
+                match reply(n) {
+                    "" => silent.push(socket),
+                    text => {
+                        let _ = socket.write_all(text.as_bytes());
+                    }
+                }
+            }
+        });
+        (base, count)
+    }
+
+    fn run(base: &str, pages: usize) -> (bool, Vec<PageCheck>) {
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let pages = (0..pages)
+            .map(|i| (format!("{base}/{i}"), format!("C{i}")))
+            .collect();
+        let mut results = Vec::new();
+        let finished = tauri::async_runtime::block_on(check_pages(&client, pages, |_, page| {
+            results.push(page)
+        }));
+        (finished, results)
+    }
+
+    const OPEN: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nWin the game of your choice";
+
+    #[test]
+    fn a_silent_site_stops_the_check_early() {
+        let (base, _) = serve(|_| "");
+        let start = std::time::Instant::now();
+        let (finished, results) = run(&base, 250);
+        assert!(!finished);
+        assert_eq!(results.len(), MAX_FAILURES);
+        assert!(results
+            .iter()
+            .all(|p| p.status == Status::Unknown && !p.reached));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_blocking_site_stops_the_check_early() {
+        let (base, count) = serve(|_| "HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\nnon");
+        assert!(!run(&base, 100).0);
+        assert!(*count.lock().unwrap() <= MAX_FAILURES + CONCURRENCY);
+    }
+
+    #[test]
+    fn a_few_failures_do_not_stop_the_check() {
+        // Une page sur deux en erreur : pas de panne générale.
+        let (base, _) = serve(|n| {
+            if n % 2 == 0 {
+                "HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n"
+            } else {
+                OPEN
+            }
+        });
+        let (finished, results) = run(&base, 40);
+        assert!(finished);
+        assert_eq!(results.len(), 40);
+        assert_eq!(results.iter().filter(|p| p.reached).count(), 20);
+    }
+
+    #[test]
+    fn everyone_waits_when_the_site_asks_to_slow_down() {
+        let (base, _) = serve(|n| {
+            if n <= 2 {
+                "HTTP/1.1 429 Slow\r\nretry-after: 1\r\nconnection: close\r\n\r\n"
+            } else {
+                OPEN
+            }
+        });
+        let start = std::time::Instant::now();
+        let (finished, results) = run(&base, 6);
+        assert!(finished && results.iter().all(|p| p.status == Status::Active));
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        // Une attente trop longue compte comme un échec, sans bloquer l'interface.
+        let (base, _) =
+            serve(|_| "HTTP/1.1 429 Slow\r\nretry-after: 3600\r\nconnection: close\r\n\r\n");
+        assert!(!run(&base, 50).0);
+    }
+
+    #[test]
+    fn an_endless_page_is_refused() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 2048]);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+            while socket.write_all(&[b'a'; 65536]).is_ok() {}
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let text = tauri::async_runtime::block_on(crate::sources::fetch_text(&client, &url));
+        assert_eq!(text, Err("source-too-big".to_string()));
     }
 }

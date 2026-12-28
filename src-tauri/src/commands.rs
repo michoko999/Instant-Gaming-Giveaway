@@ -73,6 +73,9 @@ pub struct CheckReport {
     active: usize,
     ended: usize,
     unknown: usize,
+    /// Problème à signaler : « site-unreachable » (le site ne répond pas ou bloque les demandes)
+    /// ou « site-changed » (il répond, mais aucune page n'a pu être lue).
+    problem: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -252,8 +255,10 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         status: Status::Unknown,
     };
     let mut new_wins: Vec<Win> = Vec::new();
-    checker::check_all(&state.client, &lang, codes, |code, page| {
+    let mut reached = 0;
+    let finished = checker::check_all(&state.client, &lang, codes, |code, page| {
         let status = page.status;
+        reached += usize::from(page.reached);
         progress.done += 1;
         match status {
             Status::Active => progress.active += 1,
@@ -282,8 +287,18 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
     if !new_wins.is_empty() {
         let _ = app.emit("wins-found", &new_wins);
     }
+    let problem = if !finished || (total > 0 && reached == 0) {
+        Some("site-unreachable")
+    } else if scope != "unknown" && reached >= 5 && progress.active + progress.ended == 0 {
+        Some("site-changed")
+    } else {
+        None
+    };
     let mut store = state.store.lock().map_err(lock_err)?;
-    store.meta.last_check = Some(Utc::now());
+    // Une vérification ratée ne compte pas : elle sera refaite au prochain démarrage.
+    if problem.is_none() {
+        store.meta.last_check = Some(Utc::now());
+    }
     store.save_giveaways().map_err(|e| e.to_string())?;
     store.save_meta().map_err(|e| e.to_string())?;
     Ok(CheckReport {
@@ -291,6 +306,7 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         active: progress.active,
         ended: progress.ended,
         unknown: progress.unknown,
+        problem,
     })
 }
 

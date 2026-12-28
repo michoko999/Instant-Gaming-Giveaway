@@ -232,6 +232,8 @@ pub fn lock_data(data: &Path, wait: Duration) -> DataLock {
 pub fn http_client() -> Client {
     Client::builder()
         .user_agent(USER_AGENT)
+        // Aussi pour les redirections : une liste en https ne peut pas renvoyer vers du http.
+        .https_only(true)
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))
         .build()

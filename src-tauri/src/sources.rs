@@ -1,7 +1,7 @@
 //! Récupération et lecture des listes de concours (JSON communautaire, CSV, imports).
 
 use futures::future::join_all;
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde::Serialize;
 
 use crate::model::{Source, SourceKind};
@@ -19,6 +19,10 @@ const HEADER_WORDS: [&str; 9] = [
     "liens",
 ];
 
+/// Taille maximale d'une liste ou d'une page, une fois décompressée. Les listes viennent de sites
+/// externes : une réponse sans fin ne doit pas remplir la mémoire.
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceResult {
@@ -26,6 +30,7 @@ pub struct SourceResult {
     pub name: String,
     pub ok: bool,
     pub count: usize,
+    /// Code d'erreur traduit par l'interface (« source-timeout »…), ou « HTTP 404 ».
     pub error: Option<String>,
 }
 
@@ -36,6 +41,10 @@ pub struct FetchOutcome {
     /// Codes signalés comme terminés par une source JSON.
     pub dead: Vec<String>,
     pub results: Vec<SourceResult>,
+}
+
+fn is_code_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
 }
 
 /// Extrait le code d'un concours à partir d'une URL Instant Gaming ou d'un code nu.
@@ -55,18 +64,16 @@ pub fn extract_code(raw: &str) -> Option<String> {
             }
         }
         &s[idx + "/giveaway/".len()..]
-    } else if s.contains("://") || s.contains('/') || s.contains(' ') {
-        return None;
     } else {
-        if HEADER_WORDS.contains(&lower.as_str()) {
+        // Un code seul, rien d'autre : « color:red » ou « body{ » ne sont pas des codes.
+        let bare = s.trim_end_matches(['.', '!', '?', ':', '#', ')']);
+        let header = HEADER_WORDS.contains(&bare.to_ascii_lowercase().as_str());
+        if header || !bare.chars().all(is_code_char) {
             return None;
         }
-        s
+        bare
     };
-    let mut code: String = candidate
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
+    let mut code: String = candidate.chars().take_while(|c| is_code_char(*c)).collect();
     let after = &candidate[code.len()..];
     unglue(&mut code, after);
     if code.is_empty() || code.len() > 64 {
@@ -76,8 +83,13 @@ pub fn extract_code(raw: &str) -> Option<String> {
     }
 }
 
-/// Lit une liste (CSV ou texte) : premier champ de chaque ligne.
+/// Lit une liste (CSV ou texte) : premier champ de chaque ligne. Une page web à la place de la
+/// liste (portail Wi-Fi, page d'erreur, page enregistrée) : seulement les liens qu'elle contient.
 pub fn parse_list(text: &str) -> Vec<String> {
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim_start().starts_with('<') {
+        return scan_page(text);
+    }
     text.lines()
         .filter_map(|line| {
             let first = line.split([',', ';', '\t']).next().unwrap_or("");
@@ -127,7 +139,7 @@ pub fn scan_page(text: &str) -> Vec<String> {
         let offset = decoded.len() - rest.len() + "giveaway/".len();
         let mut code: String = decoded[offset..]
             .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take_while(|c| is_code_char(*c))
             .collect();
         let after = &decoded[offset + code.len()..];
         unglue(&mut code, after);
@@ -194,8 +206,8 @@ pub fn parse_file(text: &str) -> Vec<String> {
 
 /// Lit le JSON communautaire { "alive": [...], "dead": [...] }.
 pub fn parse_alive_json(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("JSON invalide : {e}"))?;
+    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|_| "source-json".to_string())?;
     let read = |key: &str| -> Vec<String> {
         value
             .get(key)
@@ -210,7 +222,7 @@ pub fn parse_alive_json(text: &str) -> Result<(Vec<String>, Vec<String>), String
             .unwrap_or_default()
     };
     if value.get("alive").is_none() {
-        return Err("champ « alive » absent".into());
+        return Err("source-json".into());
     }
     Ok((read("alive"), read("dead")))
 }
@@ -220,16 +232,28 @@ pub async fn fetch_text(client: &Client, url: &str) -> Result<String, String> {
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    response.text().await.map_err(|e| short_error(&e))
+    read_text(response).await
+}
+
+/// Lit le texte d'une réponse, dans la limite de `MAX_BODY_BYTES`.
+pub async fn read_text(mut response: Response) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| short_error(&e))? {
+        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err("source-too-big".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn short_error(e: &reqwest::Error) -> String {
     if e.is_timeout() {
-        "délai dépassé".into()
+        "source-timeout".into()
     } else if e.is_connect() {
-        "connexion impossible".into()
+        "source-connect".into()
     } else {
-        "erreur réseau".into()
+        "source-network".into()
     }
 }
 
@@ -243,6 +267,14 @@ pub async fn fetch_all(client: &Client, sources: &[Source]) -> FetchOutcome {
             SourceKind::AliveJson => parse_alive_json(&t),
             SourceKind::Csv => Ok((parse_list(&t), Vec::new())),
             SourceKind::Page => Ok((scan_page(&t), Vec::new())),
+        });
+        // Aucun concours : la page ou la liste a changé, mieux vaut le dire que de l'ignorer.
+        let parsed = parsed.and_then(|(alive, dead)| {
+            if alive.is_empty() && dead.is_empty() {
+                Err("source-empty".to_string())
+            } else {
+                Ok((alive, dead))
+            }
         });
         match parsed {
             Ok((alive, dead)) => {
@@ -336,6 +368,19 @@ mod tests {
         assert_eq!(extract_code("url"), None);
         assert_eq!(extract_code(""), None);
         assert_eq!(extract_code("deux mots"), None);
+    }
+
+    #[test]
+    fn a_web_page_is_not_a_list_of_codes() {
+        let page = "<!doctype html>\n<style>\nbody{\ncolor:red;\n}\n</style>\nBienvenue\n\
+            <a href=\"https://www.instant-gaming.com/fr/giveaway/PIVI\">x</a>";
+        assert_eq!(parse_list(page), vec!["PIVI"]);
+        assert_eq!(parse_file(page), vec!["PIVI"]);
+        for text in ["color:red", "body{", "Michöko", "a=b", "x.y"] {
+            assert_eq!(extract_code(text), None, "{text}");
+        }
+        assert_eq!(extract_code("PIVI."), Some("PIVI".into()));
+        assert_eq!(parse_list("\u{feff}url\nPIVI"), vec!["PIVI"]);
     }
 
     #[test]
