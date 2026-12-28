@@ -632,8 +632,14 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
             for _ in 0..60 {
                 match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
                     Ok(Some(report)) if report.token == token => {
-                        outcome = Ok((report.kind == "connected")
-                            .then(|| automation::Identity::parse(report.message.as_deref())));
+                        outcome = match report.kind.as_str() {
+                            "connected" => {
+                                Ok(Some(automation::Identity::parse(report.message.as_deref())))
+                            }
+                            "login" => Ok(None),
+                            // Site injoignable ou en maintenance : on ne sait pas.
+                            _ => Err("no-response".to_string()),
+                        };
                         break;
                     }
                     Ok(Some(_)) => {}

@@ -91,6 +91,11 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
     if (window.user && typeof window.user.isAuthenticated === 'boolean') return !window.user.isAuthenticated;
     return typeof window.signup_url === 'string' && window.signup_url.length > 0;
   };
+  // Vraie page du site, et non une page d'erreur du navigateur (site injoignable), de maintenance
+  // ou de vérification : sans cela, une coupure de réseau passerait pour un concours terminé.
+  const web = /^https?:$/.test(location.protocol);
+  const onSite = web && /(^|\.)instant-gaming\.com$/i.test(location.hostname);
+  const realPage = () => onSite && (loggedOut() || !!(window.user && window.user.isAuthenticated === true));
   // Pseudo et photo du compte connecté, lus dans l'en-tête du site (`.login-container .user`).
   const identity = () => {
     const clean = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
@@ -111,7 +116,13 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
       link && link.getAttribute('title'), profile].map(clean).find((v) => v && v.length <= 60) || '';
     return JSON.stringify({ name, avatar, profile });
   };
-  const connectedReport = () => (loggedOut() ? report('login') : report('connected', identity()));
+  const connectedReport = () => {
+    if (loggedOut()) { report('login'); return; }
+    const who = identity();
+    const { name, profile } = JSON.parse(who);
+    if (realPage() || (onSite && (name || profile))) report('connected', who);
+    else report('unreachable');
+  };
   const participating = () => {
     const v = vm();
     if (v && v.isParticipating) return true;
@@ -125,12 +136,26 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
     Array.from(document.querySelectorAll('#giveaway-app button')).find((b) =>
       /particip|teilnehm|partecip|weź udział|wez udzial/i.test(b.innerText || ''));
 
+  // Mode manuel : la page du concours a déjà été affichée, l'utilisateur est allé ailleurs
+  // (par exemple pour se connecter). Le concours n'est pas terminé pour autant.
+  const SEEN = '__giveawayIgSeen';
+  const seen = () => { try { return sessionStorage.getItem(SEEN) === TOKEN; } catch (e) { return false; } };
+  const markSeen = () => { try { sessionStorage.setItem(SEEN, TOKEN); } catch (e) { /* stockage bloqué */ } };
+
   (async () => {
-    if (!/\/giveaway\//i.test(location.pathname)) {
-      if (MODE === 'probe') connectedReport();
-      else report('ended', 'redirect');
+    const page = (location.pathname.match(/\/giveaway\/([^/]+)/i) || [])[1];
+    if (MODE === 'watch' && web && (!onSite || (seen() && (page || '').toLowerCase() !== CODE.toLowerCase()))) {
+      report(loggedOut() ? 'login' : 'away');
       return;
     }
+    if (!page) {
+      if (MODE === 'probe') connectedReport();
+      else if (MODE === 'auto' && loggedOut()) report('login');
+      else if (realPage()) report('ended', 'redirect');
+      else report('unreachable');
+      return;
+    }
+    if (MODE === 'watch') markSeen();
     // Délais mesurés en temps réel (et non en nombre de tours) pour rester justes même si
     // le navigateur ralentit les minuteries de la page.
     const loadDeadline = Date.now() + 15000;
@@ -140,13 +165,13 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
     }
     if (MODE === 'probe') { connectedReport(); return; }
     if (ended()) { report('ended'); return; }
-    if (loggedOut()) { report('login'); return; }
+    if (MODE !== 'watch' && loggedOut()) { report('login'); return; }
     if (participating()) { report('already'); return; }
     if (MODE === 'watch') {
       for (;;) { await sleep(400); if (participating()) { report('participated'); return; } }
     }
     const button = findButton();
-    if (!button) { report('nobutton'); return; }
+    if (!button) { report(captchaVisible() ? 'captcha' : 'nobutton'); return; }
     let warning = null;
     try {
       if (window.igPopin && typeof window.igPopin.showWarning === 'function') {

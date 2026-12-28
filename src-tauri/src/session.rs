@@ -177,7 +177,7 @@ fn map_auto_report(report: &Report) -> Option<(Outcome, Option<String>, bool)> {
         "captcha" => (Outcome::Captcha, None, false),
         "login" => return None,
         "nobutton" => (Outcome::Error, Some("button-not-found".into()), false),
-        "timeout" => (Outcome::Error, Some("no-response".into()), false),
+        "timeout" | "unreachable" => (Outcome::Error, Some("no-response".into()), false),
         "error" => (Outcome::Error, report.message.clone(), true),
         other => (Outcome::Error, Some(other.to_string()), false),
     })
@@ -282,6 +282,9 @@ async fn run(
                                     }
                                     None => {
                                         // Compte déconnecté : on attend que l'utilisateur se connecte.
+                                        // Sans script : il participerait à la place de l'utilisateur
+                                        // sur chaque page ouverte pendant la connexion.
+                                        state.set_script(None);
                                         progress.state = "login";
                                         emit_progress(&app, &progress);
                                         if let Some(window) = automation::ig_window(&app) {
@@ -316,6 +319,9 @@ async fn run(
                         }
                         SessionMode::Manual => {
                             let mut remaining = delay.ceil().max(1.0) as u64;
+                            // L'utilisateur a quitté la page du concours (connexion…) : on
+                            // l'attend au lieu de passer au concours suivant.
+                            let mut away = None;
                             let mut result = (Outcome::Opened, None);
                             loop {
                                 progress.countdown = Some(remaining);
@@ -339,6 +345,18 @@ async fn run(
                                         }
                                         "ended" => {
                                             result = (Outcome::Ended, None);
+                                            break;
+                                        }
+                                        "unreachable" => {
+                                            result = (Outcome::Error, Some("no-response".into()));
+                                            break;
+                                        }
+                                        "login" => {
+                                            away = Some("login");
+                                            break;
+                                        }
+                                        "away" => {
+                                            away = Some("paused");
                                             break;
                                         }
                                         _ => {}
@@ -365,6 +383,16 @@ async fn run(
                                 }
                             }
                             progress.countdown = None;
+                            if let Some(waiting) = away {
+                                state.set_script(None);
+                                progress.state = waiting;
+                                emit_progress(&app, &progress);
+                                if wait_resume(&mut ctl).await {
+                                    continue 'session;
+                                }
+                                summary.stopped = true;
+                                break 'session;
+                            }
                             result
                         }
                     }
@@ -413,7 +441,7 @@ async fn run(
             Some("warning")
         } else if careful && captchas >= SAFE_MAX_CAPTCHAS {
             Some("captcha")
-        } else if mode == SessionMode::Auto && consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
+        } else if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
             Some("errors")
         } else {
             None
