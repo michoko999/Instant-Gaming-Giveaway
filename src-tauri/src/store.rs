@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -21,6 +21,15 @@ const ACCOUNTS_FILE: &str = "accounts.json";
 /// Dossier des photos de profil, dans le dossier de données.
 pub const AVATARS_DIR: &str = "avatars";
 const MAX_HISTORY: usize = 20_000;
+
+/// Langue enregistrée dans les réglages, sans rien charger d'autre.
+pub fn saved_language(dir: &Path) -> String {
+    fs::read(dir.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v.get("language")?.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
 
 pub struct Store {
     dir: PathBuf,
@@ -647,9 +656,23 @@ pub fn same_month(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     a.year() == b.year() && a.month() == b.month()
 }
 
+/// Lit un fichier, en réessayant un peu s'il est occupé (antivirus, synchronisation de dossier).
+fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
+    let mut attempts = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    match fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str(&text) {
+    match read_patiently(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(value) => value,
             Err(_) => {
                 // Fichier abîmé : on le garde de côté plutôt que de l'écraser.
@@ -668,7 +691,12 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    fs::write(&tmp, data)?;
+    // Écrit pour de bon sur le disque avant de remplacer l'ancien fichier : une coupure de
+    // courant ne laisse pas un fichier vide.
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, path)
 }
 
@@ -1127,6 +1155,31 @@ mod tests {
         assert!(merged.marks[MAIN_ACCOUNT].participated_at.is_some());
         assert!(store.history.iter().all(|h| !h.code.ends_with("https")));
         assert!(!store.repair_glued_codes());
+    }
+
+    #[test]
+    fn damaged_files_are_set_aside_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("giveaway-ig-damaged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Texte qui n'est pas de l'UTF-8 : illisible, mais gardé de côté.
+        let damaged = b"[{\"code\":\"\xff\xfe\"}]".to_vec();
+        fs::write(dir.join(HISTORY_FILE), &damaged).unwrap();
+        let store = Store::load(&dir);
+        assert!(store.history.is_empty());
+        store.save_history().unwrap();
+        assert_eq!(fs::read(dir.join("history.json.bak")).unwrap(), damaged);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn winner_with_an_accented_profile_is_recognised() {
+        let mut store = Store::in_memory();
+        store.accounts.get_mut(MAIN_ACCOUNT).unwrap().profile = Some("Michöko-99".into());
+        let winners = crate::checker::parse_winners(
+            r#"window.giveaway = { winners: [{"nickname":"x","profile_url":"https:\/\/www.instant-gaming.com\/fr\/user\/Mich%C3%B6ko-99"}] }"#,
+        );
+        assert_eq!(store.record_wins("A", &winners, Utc::now()).len(), 1);
     }
 
     #[test]

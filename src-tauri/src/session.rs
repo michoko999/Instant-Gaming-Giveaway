@@ -122,6 +122,30 @@ pub fn start(
     Ok(total)
 }
 
+/// Comme `wait_event`, mais le temps passé en pause ne compte pas : la page continue pendant ce
+/// temps, et sa réponse est lue à la reprise (rouvrir la page donnerait « déjà inscrit »).
+async fn wait_page(
+    ctl: &mut UnboundedReceiver<Control>,
+    rep: &mut UnboundedReceiver<Report>,
+    token: &str,
+    timeout: Duration,
+    mut on_pause: impl FnMut(bool),
+) -> Wait {
+    loop {
+        match wait_event(ctl, rep, token, timeout).await {
+            Wait::Control(Control::Resume) => {}
+            Wait::Control(Control::Pause) => {
+                on_pause(true);
+                if !wait_resume(ctl).await {
+                    return Wait::Control(Control::Stop);
+                }
+                on_pause(false);
+            }
+            other => return other,
+        }
+    }
+}
+
 async fn wait_event(
     ctl: &mut UnboundedReceiver<Control>,
     rep: &mut UnboundedReceiver<Report>,
@@ -274,7 +298,13 @@ async fn run(
                     first = false;
                     match mode {
                         SessionMode::Auto => {
-                            match wait_event(&mut ctl, &mut rep, &token, AUTO_TIMEOUT).await {
+                            let wait =
+                                wait_page(&mut ctl, &mut rep, &token, AUTO_TIMEOUT, |paused| {
+                                    progress.state = if paused { "paused" } else { "running" };
+                                    emit_progress(&app, &progress);
+                                })
+                                .await;
+                            match wait {
                                 Wait::Report(report) => match map_auto_report(&report) {
                                     Some((outcome, message, warning)) => {
                                         site_warning = warning;
@@ -297,17 +327,8 @@ async fn run(
                                 Wait::Timeout => (Outcome::Error, Some("no-response".into())),
                                 Wait::Control(control) => match control {
                                     Control::Skip | Control::Next => (Outcome::Skipped, None),
-                                    Control::Resume => continue 'session,
-                                    Control::Pause => {
-                                        progress.state = "paused";
-                                        emit_progress(&app, &progress);
-                                        if wait_resume(&mut ctl).await {
-                                            continue 'session;
-                                        }
-                                        summary.stopped = true;
-                                        break 'session;
-                                    }
-                                    Control::Stop | Control::IgClosed => {
+                                    // Pause et reprise sont traitées par `wait_page`.
+                                    _ => {
                                         summary.stopped = true;
                                         break 'session;
                                     }
@@ -317,8 +338,11 @@ async fn run(
                         SessionMode::Manual => {
                             let mut remaining = delay.ceil().max(1.0) as u64;
                             let mut result = (Outcome::Opened, None);
+                            // Compte non connecté : le compte à rebours attend la connexion.
+                            let mut login = false;
                             loop {
-                                progress.countdown = Some(remaining);
+                                progress.state = if login { "login" } else { "running" };
+                                progress.countdown = (!login).then_some(remaining);
                                 emit_progress(&app, &progress);
                                 if remaining == 0 {
                                     break;
@@ -326,6 +350,7 @@ async fn run(
                                 match wait_event(&mut ctl, &mut rep, &token, Duration::from_secs(1))
                                     .await
                                 {
+                                    Wait::Timeout if login => {}
                                     Wait::Timeout => remaining -= 1,
                                     Wait::Report(report) => match report.kind.as_str() {
                                         "participated" => {
@@ -341,14 +366,18 @@ async fn run(
                                             result = (Outcome::Ended, None);
                                             break;
                                         }
+                                        "login" => login = true,
                                         _ => {}
                                     },
-                                    Wait::Control(Control::Next) => break,
-                                    Wait::Control(Control::Skip) => {
+                                    Wait::Control(Control::Next) if !login => break,
+                                    Wait::Control(Control::Skip | Control::Next) => {
                                         result = (Outcome::Skipped, None);
                                         break;
                                     }
+                                    // Connexion faite : la page est rouverte.
+                                    Wait::Control(Control::Resume) if login => continue 'session,
                                     Wait::Control(Control::Resume) => {}
+                                    Wait::Control(Control::Pause) if login => {}
                                     Wait::Control(Control::Pause) => {
                                         progress.state = "paused";
                                         emit_progress(&app, &progress);
@@ -356,7 +385,6 @@ async fn run(
                                             summary.stopped = true;
                                             break 'session;
                                         }
-                                        progress.state = "running";
                                     }
                                     Wait::Control(Control::Stop | Control::IgClosed) => {
                                         summary.stopped = true;
@@ -509,5 +537,76 @@ fn finish(app: &AppHandle, mut summary: SessionSummary, mut progress: Progress) 
     let _ = app.emit("session-finished", &summary);
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.request_user_attention(Some(UserAttentionType::Informational));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(kind: &str, token: &str) -> Report {
+        Report {
+            kind: kind.into(),
+            code: "A".into(),
+            token: token.into(),
+            message: None,
+        }
+    }
+
+    #[test]
+    fn an_entry_made_during_a_pause_is_kept() {
+        tauri::async_runtime::block_on(async {
+            let (ctl_tx, mut ctl) = unbounded_channel();
+            let (rep_tx, mut rep) = unbounded_channel();
+            let page = tauri::async_runtime::spawn(async move {
+                let pause = Duration::from_millis(30);
+                ctl_tx.send(Control::Pause).unwrap();
+                tokio::time::sleep(pause).await;
+                // Un rapport d'une page précédente est ignoré, celui de la page en cours est gardé.
+                rep_tx.send(report("ended", "old")).unwrap();
+                rep_tx.send(report("participated", "tok")).unwrap();
+                tokio::time::sleep(pause).await;
+                ctl_tx.send(Control::Resume).unwrap();
+                tokio::time::sleep(pause).await;
+            });
+            let mut states = Vec::new();
+            let wait = wait_page(
+                &mut ctl,
+                &mut rep,
+                "tok",
+                Duration::from_secs(5),
+                |paused| states.push(paused),
+            )
+            .await;
+            page.await.unwrap();
+            assert!(matches!(wait, Wait::Report(r) if r.kind == "participated"));
+            assert_eq!(states, vec![true, false]);
+        });
+    }
+
+    #[test]
+    fn stopping_during_a_pause_stops_the_session() {
+        tauri::async_runtime::block_on(async {
+            let (ctl_tx, mut ctl) = unbounded_channel();
+            let (_rep_tx, mut rep) = unbounded_channel();
+            ctl_tx.send(Control::Pause).unwrap();
+            ctl_tx.send(Control::Stop).unwrap();
+            let wait = wait_page(&mut ctl, &mut rep, "tok", Duration::from_secs(5), |_| {}).await;
+            assert!(matches!(wait, Wait::Control(Control::Stop)));
+        });
+    }
+
+    #[test]
+    fn page_reports_become_outcomes() {
+        let map =
+            |kind: &str| map_auto_report(&report(kind, "t")).map(|(o, _, warning)| (o, warning));
+        assert_eq!(map("participated"), Some((Outcome::Participated, false)));
+        assert_eq!(map("already"), Some((Outcome::Already, false)));
+        assert_eq!(map("captcha"), Some((Outcome::Captcha, false)));
+        // Seul un avertissement du site lui-même compte comme tel (arrêt en mode prudent).
+        assert_eq!(map("error"), Some((Outcome::Error, true)));
+        assert_eq!(map("timeout"), Some((Outcome::Error, false)));
+        // Compte déconnecté : pas un résultat, la session attend.
+        assert_eq!(map("login"), None);
     }
 }

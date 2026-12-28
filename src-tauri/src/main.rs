@@ -5,6 +5,7 @@ mod automation;
 mod backup;
 mod checker;
 mod commands;
+mod lock;
 mod model;
 mod session;
 mod sources;
@@ -12,8 +13,11 @@ mod state;
 mod store;
 mod update;
 
+use tauri_plugin_dialog::DialogExt;
+
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
+use crate::lock::DataLock;
 use crate::state::{AppPaths, AppState};
 use crate::store::Store;
 
@@ -23,8 +27,20 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            update::cleanup();
             let paths = AppPaths::resolve(app.handle());
+            // Avant de toucher aux données : une seule application par dossier.
+            let data_lock = match lock::acquire(&paths.data) {
+                DataLock::Free(file) => file,
+                DataLock::Taken => {
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(lock::already_open(&store::saved_language(&paths.data)))
+                        .title("Giveaway IG")
+                        .show(move |_| handle.exit(0));
+                    return Ok(());
+                }
+            };
+            update::cleanup();
             update::cleanup_downloads(&paths.data);
             paths.apply_pending_reset();
             // Nouvelle version : copie des données avant de les lire (et peut-être de les convertir).
@@ -36,7 +52,7 @@ fn main() {
                 let _ = store.save_meta();
             }
             let webview_dir = paths.webview.clone();
-            app.manage(AppState::new(paths, store));
+            app.manage(AppState::new(paths, store, data_lock));
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Giveaway IG")
@@ -53,6 +69,10 @@ fn main() {
             // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte l'application.
             if window.label() == "main" {
                 if let WindowEvent::Destroyed = event {
+                    // Fermée pendant une session : les dernières participations sont gardées.
+                    if let Some(state) = window.try_state::<AppState>() {
+                        state.save_before_exit();
+                    }
                     window.app_handle().exit(0);
                 }
             }

@@ -12,7 +12,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use crate::automation::{self, ScriptMode, Visibility};
 use crate::backup::{self, BackupInfo};
-use crate::checker::{self, giveaway_url};
+use crate::checker::{self, giveaway_url, CheckEnd};
 use crate::model::*;
 use crate::session::{self, Control};
 use crate::sources::{self, SourceResult};
@@ -71,6 +71,8 @@ pub struct CheckReport {
     unknown: usize,
     /// Le site a demandé de ralentir : la vérification s'est arrêtée avant la fin.
     blocked: bool,
+    /// Le site ne répond plus : la vérification s'est arrêtée avant la fin.
+    offline: bool,
 }
 
 #[derive(Serialize)]
@@ -237,8 +239,8 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
                 "full" => true,
                 _ => match g.status {
                     Status::Unknown => true,
-                    Status::Active => g.checked_at.map_or(true, |at| at < recent_after),
-                    Status::Ended => g.checked_at.map_or(true, |at| at < stale_before),
+                    Status::Active => g.checked_at.is_none_or(|at| at < recent_after),
+                    Status::Ended => g.checked_at.is_none_or(|at| at < stale_before),
                 },
             })
             .map(|g| g.code.clone())
@@ -256,7 +258,7 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         status: Status::Unknown,
     };
     let mut new_wins: Vec<Win> = Vec::new();
-    let blocked = checker::check_all(&state.client, &lang, codes, |code, page| {
+    let end = checker::check_all(&state.client, &lang, codes, |code, page| {
         let status = page.status;
         progress.done += 1;
         match status {
@@ -287,7 +289,11 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         let _ = app.emit("wins-found", &new_wins);
     }
     let mut store = state.store.lock().map_err(lock_err)?;
-    store.meta.last_check = Some(Utc::now());
+    // Vérifier seulement les nouveaux ne compte pas : sinon, en ouvrant l'application souvent,
+    // les concours déjà connus ne seraient jamais revérifiés.
+    if scope != "unknown" && end != CheckEnd::Offline {
+        store.meta.last_check = Some(Utc::now());
+    }
     store.save_giveaways().map_err(|e| e.to_string())?;
     store.save_meta().map_err(|e| e.to_string())?;
     Ok(CheckReport {
@@ -295,7 +301,8 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         active: progress.active,
         ended: progress.ended,
         unknown: progress.unknown,
-        blocked,
+        blocked: end == CheckEnd::Blocked,
+        offline: end == CheckEnd::Offline,
     })
 }
 
@@ -471,12 +478,22 @@ async fn open_ig_for_active(app: &AppHandle, url: &str, visibility: Visibility) 
     }
 }
 
-#[tauri::command]
-pub async fn open_login(app: AppHandle) -> CmdResult<()> {
-    let state = app.state::<AppState>();
+/// La fenêtre Instant Gaming ne sert ni à une session ni à une vérification de connexion
+/// (celle-ci la fermerait sous les yeux de l'utilisateur).
+fn ensure_window_free(state: &AppState) -> CmdResult<()> {
     if state.session_running() {
         return Err("session-running".into());
     }
+    if state.probing.load(Ordering::SeqCst) {
+        return Err("probing".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_login(app: AppHandle) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    ensure_window_free(&state)?;
     let lang = state
         .store
         .lock()
@@ -593,6 +610,7 @@ async fn save_identity(state: &AppState, account: &str, identity: automation::Id
     }
     store.forget_avatar(account);
     let _ = store.save_accounts();
+    state.paths.keep_profile(account);
 }
 
 /// Vérifie si le compte actif est connecté et lit son pseudo et sa photo.
@@ -793,9 +811,7 @@ pub async fn remove_account(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn open_giveaway(app: AppHandle, code: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.session_running() {
-        return Err("session-running".into());
-    }
+    ensure_window_free(&state)?;
     let code = sources::extract_code(&code).ok_or_else(|| "invalid-code".to_string())?;
     let lang = state
         .store
@@ -805,8 +821,7 @@ pub async fn open_giveaway(app: AppHandle, code: String) -> CmdResult<()> {
         .language
         .clone();
     state.set_script(None);
-    automation::open_ig(&app, &giveaway_url(&lang, &code), Visibility::Focus)?;
-    Ok(())
+    open_ig_for_active(&app, &giveaway_url(&lang, &code), Visibility::Focus).await
 }
 
 #[tauri::command]
@@ -887,6 +902,10 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         }
     })
     .await?;
+    // Une session a pu être lancée pendant le téléchargement : on ne la coupe pas.
+    if state.session_running() {
+        return Err("update-busy".into());
+    }
     if kind == update::Kind::WindowsSetup {
         // Version installée : le nouvel installateur fait la mise à jour puis relance l'appli.
         let setup = update::stage_setup(&state.paths.data, &bytes)?;

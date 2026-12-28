@@ -125,12 +125,18 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
     Array.from(document.querySelectorAll('#giveaway-app button')).find((b) =>
       /particip|teilnehm|partecip|weź udział|wez udzial/i.test(b.innerText || ''));
 
+  // La page du concours s'est déjà affichée dans cette fenêtre : la quitter (pour se connecter,
+  // voir un jeu…) ne veut pas dire que le concours est terminé.
+  const SEEN = 'giveaway-ig-seen';
+  const seen = () => { try { return sessionStorage.getItem(SEEN) === TOKEN; } catch (e) { return false; } };
+
   (async () => {
     if (!/\/giveaway\//i.test(location.pathname)) {
       if (MODE === 'probe') connectedReport();
-      else report('ended', 'redirect');
+      else if (MODE !== 'watch' || !seen()) report('ended', 'redirect');
       return;
     }
+    try { sessionStorage.setItem(SEEN, TOKEN); } catch (e) { /* stockage bloqué */ }
     // Délais mesurés en temps réel (et non en nombre de tours) pour rester justes même si
     // le navigateur ralentit les minuteries de la page.
     const loadDeadline = Date.now() + 15000;

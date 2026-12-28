@@ -254,6 +254,7 @@ npx tauri build --no-bundle       # exécutable : src-tauri/target/release/givea
 
 ```bash
 npm run check                                        # types TypeScript / Svelte
+npm test                                             # traductions
 cargo test --manifest-path src-tauri/Cargo.toml      # tests du cœur en Rust
 ```
 

@@ -254,6 +254,7 @@ npx tauri build --no-bundle       # executable: src-tauri/target/release/giveawa
 
 ```bash
 npm run check                                        # TypeScript / Svelte types
+npm test                                             # translations
 cargo test --manifest-path src-tauri/Cargo.toml      # Rust core tests
 ```
 

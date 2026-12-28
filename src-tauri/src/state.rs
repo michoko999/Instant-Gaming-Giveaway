@@ -1,5 +1,6 @@
 //! État partagé de l'application et emplacement des données.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
@@ -132,6 +133,30 @@ impl AppPaths {
         }
     }
 
+    /// Le compte vient de se reconnecter : annule l'effacement de son profil prévu au prochain
+    /// démarrage, sinon il serait déconnecté sans l'avoir demandé.
+    pub fn keep_profile(&self, account: &str) {
+        if account == crate::model::MAIN_ACCOUNT {
+            let _ = std::fs::remove_file(self.data.join(RESET_MARKER));
+            return;
+        }
+        let list = self.data.join(PENDING_DELETE);
+        let Ok(text) = std::fs::read_to_string(&list) else {
+            return;
+        };
+        let rest: String = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != account)
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = if rest.is_empty() {
+            std::fs::remove_file(&list)
+        } else {
+            std::fs::write(&list, rest)
+        };
+    }
+
     /// Profil de navigation d'un compte (cookies de connexion Instant Gaming).
     pub fn profile_dir(&self, account: &str) -> PathBuf {
         if account == crate::model::MAIN_ACCOUNT {
@@ -217,10 +242,12 @@ pub struct AppState {
     pub ig_account: Mutex<Option<String>>,
     /// Vérification de connexion en cours (fenêtre Instant Gaming occupée).
     pub probing: AtomicBool,
+    /// Verrou du dossier de données, gardé jusqu'à la fermeture.
+    _data_lock: Option<File>,
 }
 
 impl AppState {
-    pub fn new(paths: AppPaths, store: Store) -> AppState {
+    pub fn new(paths: AppPaths, store: Store, data_lock: Option<File>) -> AppState {
         AppState {
             paths,
             store: Mutex::new(store),
@@ -232,6 +259,7 @@ impl AppState {
             ig_hide_on_close: AtomicBool::new(false),
             ig_account: Mutex::new(None),
             probing: AtomicBool::new(false),
+            _data_lock: data_lock,
         }
     }
 
@@ -250,6 +278,18 @@ impl AppState {
                 .map(|tx| tx.send(control).is_ok())
                 .unwrap_or(false),
             Err(_) => false,
+        }
+    }
+
+    /// Écrit l'historique avant de quitter (pendant une session, il ne l'est que de temps en
+    /// temps). N'attend pas le verrou longtemps : une restauration le garde jusqu'au redémarrage.
+    pub fn save_before_exit(&self) {
+        for _ in 0..20 {
+            if let Ok(store) = self.store.try_lock() {
+                let _ = store.save_history();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -280,6 +320,32 @@ mod tests {
             setup_of(Path::new("/home/me/Apps/GiveawayIG-x86_64.AppImage")),
             Setup::Portable
         );
+    }
+
+    #[test]
+    fn signing_in_again_cancels_the_pending_wipe() {
+        let data = std::env::temp_dir().join(format!("giveaway-ig-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let paths = AppPaths {
+            webview: data.join("webview"),
+            data: data.clone(),
+            portable: true,
+            setup: Setup::Portable,
+        };
+        for id in [crate::model::MAIN_ACCOUNT, "c1", "c2"] {
+            std::fs::create_dir_all(paths.profile_dir(id)).unwrap();
+        }
+        // Déconnexions qui n'ont pas pu effacer les profils tout de suite.
+        paths.request_webview_reset();
+        std::fs::write(data.join(PENDING_DELETE), "c1\nc2\n").unwrap();
+        // Le premier compte et « c1 » se reconnectent avant le redémarrage.
+        paths.keep_profile(crate::model::MAIN_ACCOUNT);
+        paths.keep_profile("c1");
+        paths.apply_pending_reset();
+        assert!(paths.profile_dir(crate::model::MAIN_ACCOUNT).exists());
+        assert!(paths.profile_dir("c1").exists());
+        assert!(!paths.profile_dir("c2").exists());
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

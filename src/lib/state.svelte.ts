@@ -13,6 +13,7 @@ import {
   type SessionMode,
   type SessionSummary,
   type Settings,
+  type SourceResult,
   type UpdateInfo,
   type Win,
 } from './api';
@@ -50,6 +51,8 @@ export const app = $state({
   check: null as CheckProgress | null,
   syncing: false,
   checking: false,
+  /** Résultat de la dernière récupération de chaque source (par identifiant). */
+  sources: {} as Record<string, SourceResult>,
   update: null as UpdateInfo | null,
   toast: null as { text: string; tone: 'info' | 'error' } | null,
   /** La fenêtre de connexion est ouverte : on attend « J'ai terminé ». */
@@ -187,14 +190,16 @@ export async function updateLists(scope: CheckScope = 'unknown', withSync = true
       app.syncing = true;
       const report = await api.sync();
       app.syncing = false;
-      if (report.sources.every((s) => !s.ok)) {
-        fail(report.sources.map((s) => `${s.name} : ${s.error ?? '?'}`).join(' · '));
+      app.sources = Object.fromEntries(report.sources.map((s) => [s.id, s]));
+      if (report.sources.length > 0 && report.sources.every((s) => !s.ok)) {
+        fail(report.sources.map((s) => `${s.name} : ${shortMessage(s.error) || '?'}`).join(' · '));
       }
     }
     app.checking = true;
     app.check = null;
     const report = await api.check(scope);
     if (report.blocked) toast(t('check.blocked'), 'error');
+    else if (report.offline) toast(t('check.offline'), 'error');
   } catch (e) {
     fail(e);
   } finally {

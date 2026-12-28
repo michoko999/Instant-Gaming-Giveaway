@@ -40,6 +40,8 @@ const MARKERS: [(&str, &str, &str); 7] = [
 pub const CONCURRENCY: usize = 2;
 /// Écart minimal entre deux pages demandées : pas de rafale de requêtes vers le site.
 pub const SPACING: Duration = Duration::from_millis(600);
+/// Pages injoignables d'affilée avant d'arrêter : la connexion est coupée, inutile d'insister.
+const MAX_UNREACHABLE: usize = 5;
 /// Attente maximale acceptée quand le site demande de patienter (`Retry-After`).
 const MAX_RETRY_AFTER_SECS: u64 = 30;
 
@@ -125,11 +127,16 @@ pub fn parse_winners(body: &str) -> Vec<Winner> {
         .collect()
 }
 
-/// Identifiant de profil dans une adresse `…/user/<profil>`.
+/// Identifiant de profil dans une adresse `…/user/<profil>`, décodé (« Mich%C3%B6ko » →
+/// « Michöko ») comme celui lu dans la fenêtre Instant Gaming, pour pouvoir les comparer.
 pub fn profile_from_url(url: &str) -> Option<String> {
     let rest = url.split("/user/").nth(1)?;
     let profile = rest.split(['/', '?', '#']).next()?.trim();
-    (!profile.is_empty()).then(|| profile.to_string())
+    (!profile.is_empty()).then(|| {
+        percent_encoding::percent_decode_str(profile)
+            .decode_utf8_lossy()
+            .into_owned()
+    })
 }
 
 /// Le tableau JSON qui commence au début de `text` (crochets équilibrés, chaînes respectées).
@@ -174,6 +181,28 @@ pub struct PageCheck {
     /// Le site demande de ralentir (trop de requêtes, page de vérification anti-robot) :
     /// la vérification s'arrête là.
     pub blocked: bool,
+    /// Aucune réponse (réseau coupé, site en panne).
+    pub unreachable: bool,
+}
+
+impl PageCheck {
+    fn unreachable() -> PageCheck {
+        PageCheck {
+            unreachable: true,
+            ..PageCheck::default()
+        }
+    }
+}
+
+/// Pourquoi une vérification s'est terminée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckEnd {
+    /// Toutes les pages ont été vues.
+    Done,
+    /// Le site a demandé de ralentir.
+    Blocked,
+    /// Plusieurs pages d'affilée sont restées sans réponse.
+    Offline,
 }
 
 /// Page « trop de requêtes » ou défi anti-robot (Cloudflare) à la place de la page demandée.
@@ -232,21 +261,26 @@ pub async fn check_one(client: &Client, lang: &str, code: &str) -> PageCheck {
                     Ok(body) => PageCheck {
                         status: classify(status, &body),
                         winners: parse_winners(&body),
-                        blocked: false,
+                        ..PageCheck::default()
                     },
-                    Err(_) => PageCheck::default(),
+                    Err(_) => PageCheck::unreachable(),
                 };
             }
             Err(e) if e.is_timeout() && attempt == 0 => continue,
-            Err(_) => return PageCheck::default(),
+            Err(_) => return PageCheck::unreachable(),
         }
     }
-    PageCheck::default()
+    PageCheck::unreachable()
 }
 
 /// Vérifie une liste de codes, à un rythme modéré ; `on_result` est appelé après chaque page.
-/// S'arrête dès que le site demande de ralentir, et renvoie alors `true`.
-pub async fn check_all<F>(client: &Client, lang: &str, codes: Vec<String>, mut on_result: F) -> bool
+/// S'arrête dès que le site demande de ralentir, ou quand la connexion semble coupée.
+pub async fn check_all<F>(
+    client: &Client,
+    lang: &str,
+    codes: Vec<String>,
+    mut on_result: F,
+) -> CheckEnd
 where
     F: FnMut(&str, PageCheck),
 {
@@ -267,16 +301,23 @@ where
         (code, Some(page))
     }))
     .buffer_unordered(CONCURRENCY);
+    let mut unreachable = 0usize;
     while let Some((code, page)) = results.next().await {
         match page {
-            Some(page) if !page.blocked => on_result(&code, page),
+            Some(page) if !page.blocked => {
+                unreachable = if page.unreachable { unreachable + 1 } else { 0 };
+                on_result(&code, page);
+            }
             _ => {}
         }
         if blocked.load(Ordering::SeqCst) {
-            break;
+            return CheckEnd::Blocked;
+        }
+        if unreachable >= MAX_UNREACHABLE {
+            return CheckEnd::Offline;
         }
     }
-    blocked.load(Ordering::SeqCst)
+    CheckEnd::Done
 }
 
 #[cfg(test)]
@@ -342,8 +383,25 @@ mod tests {
         assert!(parse_winners("window.giveaway = { winners: [{\"nickname\": ").is_empty());
         assert_eq!(
             profile_from_url("https://www.instant-gaming.com/de/user/Mich%C3%B6ko?x=1"),
-            Some("Mich%C3%B6ko".into())
+            Some("Michöko".into())
         );
+    }
+
+    #[test]
+    fn stops_when_the_connection_is_down() {
+        // Un proxy qui n'écoute pas : chaque page est refusée tout de suite, comme hors ligne.
+        let client = Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+            .build()
+            .unwrap();
+        let codes: Vec<String> = (0..50).map(|i| format!("CODE{i}")).collect();
+        let mut seen = 0;
+        let end = tauri::async_runtime::block_on(check_all(&client, "fr", codes, |_, page| {
+            assert!(page.unreachable && page.status == Status::Unknown);
+            seen += 1;
+        }));
+        assert_eq!(end, CheckEnd::Offline);
+        assert_eq!(seen, MAX_UNREACHABLE);
     }
 
     #[test]
