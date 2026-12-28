@@ -1,20 +1,22 @@
 version: 2
+
+# npm et Cargo dans la même pull request : Tauri refuse de compiler si `tauri` (Rust) et
+# `@tauri-apps/api` (npm) n'ont pas la même version mineure.
+multi-ecosystem-groups:
+  dependances:
+    schedule:
+      interval: weekly
+
 updates:
   - package-ecosystem: npm
     directory: /
-    schedule:
-      interval: weekly
-    groups:
-      npm:
-        patterns: ['*']
+    patterns: ['*']
+    multi-ecosystem-group: dependances
 
   - package-ecosystem: cargo
     directory: /src-tauri
-    schedule:
-      interval: weekly
-    groups:
-      cargo:
-        patterns: ['*']
+    patterns: ['*']
+    multi-ecosystem-group: dependances
 
   - package-ecosystem: github-actions
     directory: /
