@@ -6,6 +6,9 @@ use serde::Serialize;
 
 use crate::model::{Source, SourceKind};
 
+/// Taille maximale d'une liste téléchargée.
+const MAX_SOURCE_BYTES: usize = 10 * 1024 * 1024;
+
 /// Mots d'en-tête de colonnes à ignorer quand un fichier contient des codes nus.
 const HEADER_WORDS: [&str; 9] = [
     "url",
@@ -26,6 +29,7 @@ pub struct SourceResult {
     pub name: String,
     pub ok: bool,
     pub count: usize,
+    /// Code traduit par l'interface (`error.<code>`), ou « HTTP 404 ».
     pub error: Option<String>,
 }
 
@@ -195,7 +199,7 @@ pub fn parse_file(text: &str) -> Vec<String> {
 /// Lit le JSON communautaire { "alive": [...], "dead": [...] }.
 pub fn parse_alive_json(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("JSON invalide : {e}"))?;
+        serde_json::from_str(text).map_err(|_| "source-format".to_string())?;
     let read = |key: &str| -> Vec<String> {
         value
             .get(key)
@@ -210,26 +214,33 @@ pub fn parse_alive_json(text: &str) -> Result<(Vec<String>, Vec<String>), String
             .unwrap_or_default()
     };
     if value.get("alive").is_none() {
-        return Err("champ « alive » absent".into());
+        return Err("source-format".into());
     }
     Ok((read("alive"), read("dead")))
 }
 
 pub async fn fetch_text(client: &Client, url: &str) -> Result<String, String> {
-    let response = client.get(url).send().await.map_err(|e| short_error(&e))?;
+    let mut response = client.get(url).send().await.map_err(|e| short_error(&e))?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    response.text().await.map_err(|e| short_error(&e))
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| short_error(&e))? {
+        if bytes.len() + chunk.len() > MAX_SOURCE_BYTES {
+            return Err("source-too-large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn short_error(e: &reqwest::Error) -> String {
     if e.is_timeout() {
-        "délai dépassé".into()
+        "net-timeout".into()
     } else if e.is_connect() {
-        "connexion impossible".into()
+        "net-connect".into()
     } else {
-        "erreur réseau".into()
+        "net-error".into()
     }
 }
 
@@ -373,6 +384,30 @@ mod tests {
             guess_kind("https://www.ledemondujeu.com/jeux-concours-instant-gaming.com.html"),
             SourceKind::Page
         );
+    }
+
+    #[test]
+    fn community_list_is_clean() {
+        let list = include_str!("../../List-Uncheck.csv");
+        let mut seen = std::collections::HashSet::new();
+        for (i, line) in list
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
+            let code = extract_code(line).unwrap_or_else(|| panic!("ligne {} : {line}", i + 1));
+            assert!(
+                line.trim().ends_with(&format!("/giveaway/{code}")),
+                "ligne {} : {line}",
+                i + 1
+            );
+            assert!(
+                seen.insert(code.to_ascii_uppercase()),
+                "ligne {} en double : {code}",
+                i + 1
+            );
+        }
+        assert!(seen.len() > 200);
     }
 
     #[test]

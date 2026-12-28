@@ -6,7 +6,7 @@ authors = ["Michoko"]
 license = "MIT"
 repository = "https://github.com/michoko999/Instant-Gaming-Giveaway"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -22,6 +22,7 @@ tokio = { version = "1", features = ["sync", "time", "macros"] }
 futures = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 url = "2"
+percent-encoding = "2"
 sha2 = "0.11"
 base64 = "0.23"
 tauri-plugin-notification = "2"

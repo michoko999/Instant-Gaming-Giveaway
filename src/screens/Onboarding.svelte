@@ -73,7 +73,7 @@
 </script>
 
 <div class="screen wrap">
-  <ol class="steps glass" aria-label="Étapes">
+  <ol class="steps glass" aria-label={t('onb.steps')}>
     {#each steps as key, i (key)}
       <li aria-current={i === stepIndex ? 'step' : undefined} class:done={i < stepIndex}>
         <span class="num">

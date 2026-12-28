@@ -186,6 +186,7 @@ export interface SourceResult {
   name: string;
   ok: boolean;
   count: number;
+  /** Code traduit (`error.<code>`), ou « HTTP 404 ». */
   error: string | null;
 }
 
@@ -203,6 +204,8 @@ export interface CheckReport {
   unknown: number;
   /** Le site a demandé de ralentir : vérification arrêtée avant la fin. */
   blocked: boolean;
+  /** Le site ne répond plus : vérification arrêtée avant la fin. */
+  offline: boolean;
 }
 
 export interface ImportReport {

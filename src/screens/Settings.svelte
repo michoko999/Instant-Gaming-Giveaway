@@ -16,6 +16,7 @@
     refresh,
     removeAccount,
     saveSettings,
+    shortMessage,
     switchAccount,
     t,
     reportProblem,
@@ -292,10 +293,16 @@
         <section class="card glass">
           <h2>{t('set.sources')}</h2>
           {#each s.sources as source (source.id)}
+            {@const last = source.enabled ? app.sources[source.id] : undefined}
             <div class="line">
               <span class="stack min0">
                 <span class="mono src">{source.name}</span>
                 <span class="faint small ellipsis">{source.url}</span>
+                {#if last}
+                  <span class="small" class:muted={last.ok} class:failed={!last.ok}>
+                    {last.ok ? t('set.sourceCount', { n: last.count }) : shortMessage(last.error)}
+                  </span>
+                {/if}
               </span>
               <div class="row">
                 {#if !source.builtin}
@@ -519,6 +526,9 @@
   .hint {
     flex: 1 1 220px;
     line-height: 1.45;
+  }
+  .failed {
+    color: var(--coral);
   }
   .btn.danger {
     color: var(--coral);
