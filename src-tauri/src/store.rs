@@ -1,10 +1,12 @@
 //! Stockage local en JSON, dans le dossier de données de l'application.
-//! Chaque fichier est écrit de façon atomique (fichier temporaire puis renommage).
+//! Chaque fichier est écrit de façon atomique (fichier temporaire, écriture sur le disque, puis
+//! renommage). Un fichier illisible n'est jamais écrasé : une copie `.bak` est gardée à côté.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine;
 use chrono::{DateTime, Datelike, Local, Utc};
@@ -29,17 +31,20 @@ pub struct Store {
     pub history: Vec<HistoryEntry>,
     pub meta: Meta,
     pub accounts: Accounts,
+    /// Fichiers abîmés trouvés au démarrage (une copie `.bak` a été gardée).
+    pub damaged: Vec<String>,
     /// Photos de profil déjà converties en `data:` (identifiant du compte → image).
     avatar_cache: HashMap<String, Option<String>>,
 }
 
 impl Store {
     pub fn load(dir: &Path) -> Store {
-        let mut settings: Settings = read_json(&dir.join(SETTINGS_FILE));
+        let mut damaged = Vec::new();
+        let mut settings: Settings = read_json(&dir.join(SETTINGS_FILE), &mut damaged);
         settings.sanitize();
         let accounts_path = dir.join(ACCOUNTS_FILE);
         let first_run_with_accounts = !accounts_path.exists();
-        let mut accounts: Accounts = read_json(&accounts_path);
+        let mut accounts: Accounts = read_json(&accounts_path, &mut damaged);
         if first_run_with_accounts {
             // Version à un seul compte : il devient le premier compte, avec son profil d'origine.
             if let Some(main) = accounts.get_mut(MAIN_ACCOUNT) {
@@ -50,15 +55,22 @@ impl Store {
         let mut store = Store {
             dir: dir.to_path_buf(),
             settings,
-            giveaways: read_json(&dir.join(GIVEAWAYS_FILE)),
-            history: read_json(&dir.join(HISTORY_FILE)),
-            meta: read_json(&dir.join(META_FILE)),
+            giveaways: read_list(&dir.join(GIVEAWAYS_FILE), &mut damaged),
+            history: read_list(&dir.join(HISTORY_FILE), &mut damaged),
+            meta: read_json(&dir.join(META_FILE), &mut damaged),
             accounts,
+            damaged,
             avatar_cache: HashMap::new(),
         };
         store.migrate_marks();
-        if store.repair_glued_codes() {
+        // Une liste récupérée en partie est réécrite tout de suite : l'original est en `.bak`.
+        let recovered = |name: &str| store.damaged.iter().any(|d| d == name);
+        let (giveaways, history) = (recovered(GIVEAWAYS_FILE), recovered(HISTORY_FILE));
+        let repaired = store.repair_glued_codes();
+        if repaired || giveaways {
             let _ = store.save_giveaways();
+        }
+        if repaired || history {
             let _ = store.save_history();
         }
         if first_run_with_accounts {
@@ -149,6 +161,7 @@ impl Store {
             history: Vec::new(),
             meta: Meta::default(),
             accounts: Accounts::default(),
+            damaged: Vec::new(),
             avatar_cache: HashMap::new(),
         }
     }
@@ -647,19 +660,91 @@ pub fn same_month(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     a.year() == b.year() && a.month() == b.month()
 }
 
-fn read_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    match fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(value) => value,
+/// Contenu d'un fichier de données ; `None` s'il n'existe pas encore.
+/// Sous Windows, un antivirus ou une synchronisation peut le bloquer un instant : on réessaie.
+fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut attempt = 0;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if attempt == 9 => return Err(e),
             Err(_) => {
-                // Fichier abîmé : on le garde de côté plutôt que de l'écraser.
-                let backup = path.with_extension("json.bak");
-                let _ = fs::rename(path, backup);
-                T::default()
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(100));
             }
-        },
-        Err(_) => T::default(),
+        }
     }
+}
+
+/// Garde une copie d'un fichier abîmé (`history.json.bak`, puis `history.json.bak2`…), sans
+/// écraser les copies précédentes, et note son nom pour prévenir l'utilisateur.
+fn set_aside(path: &Path, damaged: &mut Vec<String>) {
+    let copy = (1..)
+        .map(|n| match n {
+            1 => path.with_extension("json.bak"),
+            n => path.with_extension(format!("json.bak{n}")),
+        })
+        .find(|p| !p.exists());
+    if let Some(copy) = copy {
+        if fs::rename(path, &copy).is_err() {
+            let _ = fs::copy(path, &copy);
+        }
+    }
+    if let Some(name) = path.file_name() {
+        damaged.push(name.to_string_lossy().into_owned());
+    }
+}
+
+/// Le Bloc-notes de Windows peut ajouter une marque invisible en tête de fichier.
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+fn read_json<T: DeserializeOwned + Default>(path: &Path, damaged: &mut Vec<String>) -> T {
+    let parsed = match read_file(path) {
+        Ok(None) => return T::default(),
+        Ok(Some(bytes)) => serde_json::from_slice(without_bom(&bytes)).ok(),
+        Err(_) => None,
+    };
+    parsed.unwrap_or_else(|| {
+        set_aside(path, damaged);
+        T::default()
+    })
+}
+
+/// Lit une liste. Si le fichier est abîmé, les entrées encore lisibles sont gardées.
+fn read_list<T: DeserializeOwned>(path: &Path, damaged: &mut Vec<String>) -> Vec<T> {
+    let bytes = match read_file(path) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(bytes)) => bytes,
+        Err(_) => {
+            set_aside(path, damaged);
+            return Vec::new();
+        }
+    };
+    let bytes = without_bom(&bytes);
+    serde_json::from_slice(bytes).unwrap_or_else(|_| {
+        set_aside(path, damaged);
+        readable_entries(bytes)
+    })
+}
+
+/// Entrées lisibles d'un tableau JSON abîmé : une entrée inconnue (écrite par une version plus
+/// récente) est passée, et la lecture s'arrête à l'endroit où le fichier est coupé.
+fn readable_entries<T: DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
+    let mut entries = Vec::new();
+    let mut rest = bytes.trim_ascii_start();
+    while let [b'[' | b',', tail @ ..] = rest {
+        let mut values =
+            serde_json::Deserializer::from_slice(tail).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = values.next() else {
+            break;
+        };
+        rest = tail[values.byte_offset()..].trim_ascii_start();
+        entries.extend(serde_json::from_value(value).ok());
+    }
+    entries
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -668,8 +753,22 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    fs::write(&tmp, data)?;
-    fs::rename(&tmp, path)
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(&data)?;
+    // Sans cela, une coupure de courant juste après le renommage peut laisser un fichier vide.
+    file.sync_all()?;
+    drop(file);
+    // Sous Windows, le renommage échoue si un antivirus lit le fichier à ce moment-là.
+    let mut attempt = 0;
+    loop {
+        match fs::rename(&tmp, path) {
+            Err(_) if attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Échappe un champ CSV (guillemets si nécessaire).
@@ -1144,5 +1243,67 @@ mod tests {
         assert_eq!(csv_field("abc"), "abc");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("giveaway-ig-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const ENTRY: &str =
+        r#"{"code":"A","at":"2026-11-02T10:00:00Z","outcome":"participated","mode":"auto"}"#;
+
+    #[test]
+    fn a_damaged_file_is_never_overwritten() {
+        let dir = temp("damaged");
+        let path = dir.join(HISTORY_FILE);
+        // Octets invalides (pas de l'UTF-8), puis un autre fichier abîmé : deux copies.
+        let mut invalid = format!("[{ENTRY}]").into_bytes();
+        invalid[10] = 0xff;
+        fs::write(&path, &invalid).unwrap();
+        let store = Store::load(&dir);
+        assert_eq!(store.damaged, vec![HISTORY_FILE.to_string()]);
+        store.save_history().unwrap();
+        fs::write(&path, b"[second").unwrap();
+        Store::load(&dir).save_history().unwrap();
+        assert_eq!(fs::read(dir.join("history.json.bak")).unwrap(), invalid);
+        assert_eq!(fs::read(dir.join("history.json.bak2")).unwrap(), b"[second");
+        assert!(Store::load(&dir).damaged.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn readable_entries_of_a_damaged_list_are_kept() {
+        let dir = temp("entries");
+        let path = dir.join(HISTORY_FILE);
+        let unknown =
+            r#"{"code":"B","at":"2026-11-02T10:00:00Z","outcome":"nouveau","mode":"auto"}"#;
+        // Une entrée d'une version plus récente, puis un fichier coupé en pleine écriture.
+        for (text, kept) in [
+            (format!("[{ENTRY},{unknown}, {ENTRY}]"), 2),
+            (format!("[\n  {ENTRY},\n  {ENTRY},\n  {{\"code\":\"C"), 2),
+            ("\0\0\0\0".to_string(), 0),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(Store::load(&dir).history.len(), kept);
+            // Au démarrage suivant, sans rien avoir modifié : toujours là.
+            let again = Store::load(&dir);
+            assert_eq!(again.history.len(), kept);
+            assert!(again.damaged.is_empty());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_edited_with_notepad_is_still_read() {
+        let dir = temp("bom");
+        fs::write(dir.join(HISTORY_FILE), format!("\u{feff}[{ENTRY}]")).unwrap();
+        let store = Store::load(&dir);
+        assert_eq!(store.history.len(), 1);
+        assert!(store.damaged.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

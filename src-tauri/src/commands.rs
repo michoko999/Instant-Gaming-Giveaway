@@ -39,6 +39,8 @@ pub struct Overview {
     setup: Setup,
     session_running: bool,
     busy: bool,
+    /// Fichiers de données abîmés trouvés au démarrage (une copie a été gardée).
+    damaged_files: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -117,6 +119,7 @@ pub fn get_overview(state: State<'_, AppState>) -> CmdResult<Overview> {
         setup: state.paths.setup,
         session_running: state.session_running(),
         busy: state.busy.load(Ordering::SeqCst),
+        damaged_files: store.damaged.clone(),
     })
 }
 
