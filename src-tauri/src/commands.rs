@@ -14,7 +14,7 @@ use crate::automation::{self, ScriptMode, Visibility};
 use crate::backup::{self, BackupInfo};
 use crate::checker::{self, giveaway_url};
 use crate::model::*;
-use crate::session::{self, Control};
+use crate::session::{self, Control, Progress};
 use crate::sources::{self, SourceResult};
 use crate::state::{AppState, Setup};
 use crate::store::csv_field;
@@ -38,6 +38,8 @@ pub struct Overview {
     portable: bool,
     setup: Setup,
     session_running: bool,
+    /// Progression de la session en cours (interface rechargée pendant une session).
+    session: Option<Progress>,
     busy: bool,
     /// Fichiers de données abîmés trouvés au démarrage (une copie a été gardée).
     damaged_files: Vec<String>,
@@ -118,6 +120,7 @@ pub fn get_overview(state: State<'_, AppState>) -> CmdResult<Overview> {
         portable: state.paths.portable,
         setup: state.paths.setup,
         session_running: state.session_running(),
+        session: state.progress.lock().map_err(lock_err)?.clone(),
         busy: state.busy.load(Ordering::SeqCst),
         damaged_files: store.damaged.clone(),
     })
@@ -232,7 +235,7 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
             .filter(|g| match scope.as_str() {
                 "unknown" => g.status == Status::Unknown,
                 "full" => true,
-                _ => g.status != Status::Ended || g.checked_at.map_or(true, |at| at < stale_before),
+                _ => g.status != Status::Ended || g.checked_at.is_none_or(|at| at < stale_before),
             })
             .map(|g| g.code.clone())
             .collect();
@@ -416,10 +419,7 @@ pub async fn start_session(
     codes: Option<Vec<String>>,
 ) -> CmdResult<usize> {
     let state = app.state::<AppState>();
-    if state.probing.load(Ordering::SeqCst) {
-        return Err("probing".into());
-    }
-    let (mode, queue, limited) = {
+    let (mode, queue, limited, account) = {
         let store = state.store.lock().map_err(lock_err)?;
         let mode = mode.unwrap_or(store.settings.mode);
         let mut queue: Vec<String> = match codes {
@@ -436,9 +436,9 @@ pub async fn start_session(
             queue.truncate(limit);
             limited = limit;
         }
-        (mode, queue, limited)
+        (mode, queue, limited, store.active_account())
     };
-    session::start(&app, mode, queue, limited)
+    session::start(&app, mode, queue, limited, account)
 }
 
 #[tauri::command]
@@ -463,12 +463,21 @@ async fn open_ig_for_active(app: &AppHandle, url: &str, visibility: Visibility) 
     }
 }
 
-#[tauri::command]
-pub async fn open_login(app: AppHandle) -> CmdResult<()> {
-    let state = app.state::<AppState>();
+/// La fenêtre Instant Gaming est libre : ni session, ni vérification de compte en cours.
+fn window_free(state: &AppState) -> CmdResult<()> {
     if state.session_running() {
         return Err("session-running".into());
     }
+    if state.probing.load(Ordering::SeqCst) {
+        return Err("probing".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_login(app: AppHandle) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    window_free(&state)?;
     let lang = state
         .store
         .lock()
@@ -490,13 +499,15 @@ struct ProbeGuard<'a>(&'a AppState);
 
 impl<'a> ProbeGuard<'a> {
     fn acquire(state: &'a AppState) -> CmdResult<Self> {
-        if state.session_running() {
-            return Err("session-running".into());
-        }
         if state.probing.swap(true, Ordering::SeqCst) {
             return Err("probing".into());
         }
-        Ok(ProbeGuard(state))
+        // Le garde existe déjà : il libère l'indicateur si une session est en cours.
+        let guard = ProbeGuard(state);
+        if state.session_running() {
+            return Err("session-running".into());
+        }
+        Ok(guard)
     }
 }
 
@@ -792,9 +803,7 @@ pub async fn remove_account(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn open_giveaway(app: AppHandle, code: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.session_running() {
-        return Err("session-running".into());
-    }
+    window_free(&state)?;
     let code = sources::extract_code(&code).ok_or_else(|| "invalid-code".to_string())?;
     let lang = state
         .store
@@ -804,8 +813,7 @@ pub async fn open_giveaway(app: AppHandle, code: String) -> CmdResult<()> {
         .language
         .clone();
     state.set_script(None);
-    automation::open_ig(&app, &giveaway_url(&lang, &code), Visibility::Focus)?;
-    Ok(())
+    open_ig_for_active(&app, &giveaway_url(&lang, &code), Visibility::Focus).await
 }
 
 #[tauri::command]

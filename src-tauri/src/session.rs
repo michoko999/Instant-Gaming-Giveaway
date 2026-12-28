@@ -1,11 +1,13 @@
 //! Déroulement d'une session de participation (automatique ou manuelle).
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, UserAttentionType};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::time::Instant;
 
 use crate::automation::{self, Report, ScriptMode, Visibility};
 use crate::checker::giveaway_url;
@@ -85,12 +87,14 @@ enum Wait {
 }
 
 /// Lance une session en arrière-plan. Renvoie le nombre de concours à traiter.
-/// `limited` vaut la limite appliquée à la file (0 si aucune).
+/// `limited` vaut la limite appliquée à la file (0 si aucune). La session reste attachée à
+/// `account`, le compte dont la file a été calculée.
 pub fn start(
     app: &AppHandle,
     mode: SessionMode,
     codes: Vec<String>,
     limited: usize,
+    account: String,
 ) -> Result<usize, String> {
     if codes.is_empty() {
         return Err("no-giveaways".into());
@@ -104,18 +108,18 @@ pub fn start(
             return Err("session-running".into());
         }
         *session = Some(ctl_tx);
+        // Vérifié une fois la session inscrite : `ProbeGuard` fait l'inverse, donc une session et
+        // une vérification de compte ne peuvent pas prendre la fenêtre en même temps.
+        if state.probing.load(Ordering::SeqCst) {
+            *session = None;
+            return Err("probing".into());
+        }
     }
     if let Ok(mut reports) = state.reports.lock() {
         *reports = Some(rep_tx);
     }
     let total = codes.len();
     let handle = app.clone();
-    // La session reste attachée au compte actif au moment du lancement.
-    let account = state
-        .store
-        .lock()
-        .map(|s| s.active_account())
-        .unwrap_or_else(|_| crate::model::MAIN_ACCOUNT.to_string());
     tauri::async_runtime::spawn(async move {
         run(handle, mode, codes, limited, account, ctl_rx, rep_rx).await;
     });
@@ -156,6 +160,10 @@ async fn wait_resume(ctl: &mut UnboundedReceiver<Control>) -> bool {
 }
 
 fn emit_progress(app: &AppHandle, progress: &Progress) {
+    // Gardé aussi côté Rust : l'interface le relit si elle est rechargée pendant la session.
+    if let Ok(mut current) = app.state::<AppState>().progress.lock() {
+        *current = Some(progress.clone());
+    }
     let _ = app.emit("session-progress", progress);
 }
 
@@ -203,10 +211,9 @@ async fn run(
         Err(_) => ("fr".to_string(), SAFE_MIN_DELAY, true, false),
     };
     // En mode automatique, la fenêtre peut rester cachée ; la fermer la cache sans arrêter la session.
-    state.ig_hide_on_close.store(
-        mode == SessionMode::Auto,
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    state
+        .ig_hide_on_close
+        .store(mode == SessionMode::Auto, Ordering::SeqCst);
     let careful = safe && mode == SessionMode::Auto;
     // En mode prudent, on laisse toujours au moins quelques secondes entre deux concours.
     let delay = if careful {
@@ -242,6 +249,8 @@ async fn run(
     };
     let mut i = 0;
     let mut first = true;
+    // Pause demandée pendant une participation automatique (voir plus bas).
+    let mut paused = false;
 
     'session: while i < total {
         let code = codes[i].clone();
@@ -274,17 +283,23 @@ async fn run(
                     first = false;
                     match mode {
                         SessionMode::Auto => {
-                            match wait_event(&mut ctl, &mut rep, &token, AUTO_TIMEOUT).await {
-                                Wait::Report(report) => match map_auto_report(&report) {
-                                    Some((outcome, message, warning)) => {
-                                        site_warning = warning;
-                                        (outcome, message)
-                                    }
-                                    None => {
+                            let deadline = Instant::now() + AUTO_TIMEOUT;
+                            loop {
+                                let left = deadline.saturating_duration_since(Instant::now());
+                                match wait_event(&mut ctl, &mut rep, &token, left).await {
+                                    Wait::Report(report) => {
+                                        if let Some((outcome, message, warning)) =
+                                            map_auto_report(&report)
+                                        {
+                                            site_warning = warning;
+                                            break (outcome, message);
+                                        }
                                         // Compte déconnecté : on attend que l'utilisateur se connecte.
                                         // Sans script : il participerait à la place de l'utilisateur
                                         // sur chaque page ouverte pendant la connexion.
                                         state.set_script(None);
+                                        set_connected(&app, &account, false);
+                                        paused = false;
                                         progress.state = "login";
                                         emit_progress(&app, &progress);
                                         if let Some(window) = automation::ig_window(&app) {
@@ -296,25 +311,32 @@ async fn run(
                                         summary.stopped = true;
                                         break 'session;
                                     }
-                                },
-                                Wait::Timeout => (Outcome::Error, Some("no-response".into())),
-                                Wait::Control(control) => match control {
-                                    Control::Skip | Control::Next => (Outcome::Skipped, None),
-                                    Control::Resume => continue 'session,
-                                    Control::Pause => {
-                                        progress.state = "paused";
-                                        emit_progress(&app, &progress);
-                                        if wait_resume(&mut ctl).await {
-                                            continue 'session;
+                                    Wait::Timeout => {
+                                        break (Outcome::Error, Some("no-response".into()))
+                                    }
+                                    Wait::Control(control) => match control {
+                                        Control::Skip | Control::Next => {
+                                            break (Outcome::Skipped, None)
                                         }
-                                        summary.stopped = true;
-                                        break 'session;
-                                    }
-                                    Control::Stop | Control::IgClosed => {
-                                        summary.stopped = true;
-                                        break 'session;
-                                    }
-                                },
+                                        // La page a peut-être déjà envoyé la participation : on
+                                        // attend son résultat, puis on s'arrête avant la suivante.
+                                        // Recharger la page l'enverrait une deuxième fois.
+                                        Control::Pause => {
+                                            paused = true;
+                                            progress.state = "paused";
+                                            emit_progress(&app, &progress);
+                                        }
+                                        Control::Resume => {
+                                            paused = false;
+                                            progress.state = "running";
+                                            emit_progress(&app, &progress);
+                                        }
+                                        Control::Stop | Control::IgClosed => {
+                                            summary.stopped = true;
+                                            break 'session;
+                                        }
+                                    },
+                                }
                             }
                         }
                         SessionMode::Manual => {
@@ -399,7 +421,9 @@ async fn run(
                 }
             };
 
-        record(&app, &account, &code, outcome, mode, message.clone(), i);
+        // Page traitée : le script ne doit plus agir si l'utilisateur navigue dans la fenêtre.
+        state.set_script(None);
+        record(&app, &account, &code, outcome, mode, message.clone());
         match outcome {
             Outcome::Participated => summary.participated += 1,
             Outcome::Already => summary.already += 1,
@@ -447,34 +471,44 @@ async fn run(
             None
         };
         if let Some(reason) = stop_reason {
+            // Noté même au dernier concours : la série « tous les comptes » doit s'arrêter aussi.
+            summary.stop_reason = Some(reason.to_string());
             if i < total {
                 summary.stopped = true;
-                summary.stop_reason = Some(reason.to_string());
                 break 'session;
             }
         }
 
-        // Rythme entre deux concours en mode automatique.
-        if mode == SessionMode::Auto && i < total && outcome != Outcome::Skipped {
+        // Rythme entre deux concours en mode automatique (pas d'attente après « Passer »).
+        if mode == SessionMode::Auto && i < total {
+            let wait = if outcome == Outcome::Skipped {
+                0.0
+            } else {
+                delay
+            };
             progress.remaining_secs = estimate(mode, total - i, delay);
             emit_progress(&app, &progress);
-            let pace = tokio::time::sleep(Duration::from_secs_f64(delay));
+            let pace = tokio::time::sleep(Duration::from_secs_f64(wait));
             tokio::pin!(pace);
             loop {
+                if paused {
+                    progress.state = "paused";
+                    emit_progress(&app, &progress);
+                    if !wait_resume(&mut ctl).await {
+                        summary.stopped = true;
+                        break 'session;
+                    }
+                    // Une pause très courte ne raccourcit pas le délai entre deux concours.
+                    paused = false;
+                    progress.state = "running";
+                    emit_progress(&app, &progress);
+                }
                 tokio::select! {
                     _ = &mut pace => break,
                     control = ctl.recv() => match control.unwrap_or(Control::Stop) {
                         Control::Next | Control::Skip => break,
                         Control::Resume => {}
-                        Control::Pause => {
-                            progress.state = "paused";
-                            emit_progress(&app, &progress);
-                            if !wait_resume(&mut ctl).await {
-                                summary.stopped = true;
-                                break 'session;
-                            }
-                            break;
-                        }
+                        Control::Pause => paused = true,
                         Control::Stop | Control::IgClosed => {
                             summary.stopped = true;
                             break 'session;
@@ -485,7 +519,27 @@ async fn run(
         }
     }
 
-    finish(&app, summary, progress);
+    finish(&app, summary, progress).await;
+}
+
+/// Note si le compte est connecté, d'après ce que le site vient de répondre.
+fn set_connected(app: &AppHandle, account: &str, connected: bool) {
+    let state = app.state::<AppState>();
+    let Ok(mut store) = state.store.lock() else {
+        return;
+    };
+    match store.accounts.get_mut(account) {
+        Some(a) if a.connected != connected => a.connected = connected,
+        _ => return,
+    }
+    let _ = store.save_accounts();
+}
+
+/// Prévient l'interface que les données n'ont pas pu être écrites (disque plein, dossier retiré…).
+fn warn_if_unsaved(app: &AppHandle, saved: std::io::Result<()>) {
+    if saved.is_err() {
+        let _ = app.emit("save-failed", ());
+    }
 }
 
 fn record(
@@ -495,45 +549,53 @@ fn record(
     outcome: Outcome,
     mode: SessionMode,
     message: Option<String>,
-    index: usize,
 ) {
+    if matches!(outcome, Outcome::Participated | Outcome::Already) {
+        set_connected(app, account, true);
+    }
     let state = app.state::<AppState>();
     let Ok(mut store) = state.store.lock() else {
         return;
     };
     store.record(account, code, outcome, mode, message, Utc::now());
-    let _ = store.save_giveaways();
-    if index % 5 == 4 {
-        let _ = store.save_history();
-    }
+    // Enregistré à chaque concours : fermer l'application en pleine session ne perd rien.
+    let saved = store.save_giveaways().and(store.save_history());
+    drop(store);
+    warn_if_unsaved(app, saved);
 }
 
-fn finish(app: &AppHandle, mut summary: SessionSummary, mut progress: Progress) {
+async fn finish(app: &AppHandle, mut summary: SessionSummary, mut progress: Progress) {
     let state = app.state::<AppState>();
     summary.finished_at = Some(Utc::now());
     if let Ok(mut store) = state.store.lock() {
         store.meta.last_session = Some(summary.clone());
-        let _ = store.save_history();
-        let _ = store.save_giveaways();
-        let _ = store.save_meta();
+        let saved = store
+            .save_history()
+            .and(store.save_giveaways())
+            .and(store.save_meta());
+        drop(store);
+        warn_if_unsaved(app, saved);
     }
+    state.set_script(None);
+    state.ig_hide_on_close.store(false, Ordering::SeqCst);
+    // La session reste inscrite jusqu'à la fermeture de la fenêtre : sinon, le signal de fermeture
+    // pourrait arrêter la session suivante, lancée aussitôt.
+    automation::close_ig_and_wait(app).await;
     if let Ok(mut session) = state.session.lock() {
         *session = None;
     }
     if let Ok(mut reports) = state.reports.lock() {
         *reports = None;
     }
-    state.set_script(None);
-    state
-        .ig_hide_on_close
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    automation::close_ig(app);
+    if let Ok(mut current) = state.progress.lock() {
+        *current = None;
+    }
 
     progress.state = "finished";
     progress.current = None;
     progress.countdown = None;
     progress.remaining_secs = 0;
-    emit_progress(app, &progress);
+    let _ = app.emit("session-progress", &progress);
     let _ = app.emit("session-finished", &summary);
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.request_user_attention(Some(UserAttentionType::Informational));

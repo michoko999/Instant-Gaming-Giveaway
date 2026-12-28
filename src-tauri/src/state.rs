@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::automation::Report;
-use crate::session::Control;
+use crate::session::{Control, Progress};
 use crate::store::Store;
 
 /// Nom du dossier créé à côté de l'exécutable en mode portable.
@@ -245,6 +245,8 @@ pub struct AppState {
     /// Synchronisation ou vérification en cours.
     pub busy: AtomicBool,
     pub session: Mutex<Option<UnboundedSender<Control>>>,
+    /// Dernière progression envoyée à l'interface pendant la session en cours.
+    pub progress: Mutex<Option<Progress>>,
     pub reports: Mutex<Option<UnboundedSender<Report>>>,
     /// Script injecté à chaque page chargée dans la fenêtre Instant Gaming.
     pub ig_script: Mutex<Option<String>>,
@@ -266,6 +268,7 @@ impl AppState {
             client: http_client(),
             busy: AtomicBool::new(false),
             session: Mutex::new(None),
+            progress: Mutex::new(None),
             reports: Mutex::new(None),
             ig_script: Mutex::new(None),
             ig_hide_on_close: AtomicBool::new(false),
