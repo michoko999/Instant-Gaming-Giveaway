@@ -73,7 +73,9 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Giveaway IG")
                 .inner_size(1280.0, 860.0)
-                .min_inner_size(1000.0, 700.0)
+                .min_inner_size(720.0, 520.0)
+                // Petit écran ou affichage agrandi (125 %, 150 %) : la fenêtre s'y adapte.
+                .prevent_overflow()
                 .center()
                 .theme(Some(tauri::Theme::Dark))
                 .data_directory(webview_dir)
