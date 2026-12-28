@@ -117,21 +117,25 @@ impl AppPaths {
     /// comptes retirés qui n'avaient pas pu être supprimés.
     pub fn apply_pending_reset(&self) {
         let marker = self.data.join(RESET_MARKER);
-        if marker.exists() {
-            let _ = std::fs::remove_dir_all(&self.webview);
+        // Le marqueur n'est retiré qu'une fois le dossier vraiment supprimé : sinon la connexion
+        // que l'utilisateur a demandé d'effacer resterait sur l'ordinateur sans qu'il le sache.
+        if marker.exists() && remove_profile(&self.webview) {
             let _ = std::fs::remove_file(marker);
         }
         let list = self.data.join(PENDING_DELETE);
         if let Ok(text) = std::fs::read_to_string(&list) {
             let profiles = self.data.join(PROFILES_DIR);
-            for name in text
+            let left: Vec<&str> = text
                 .lines()
                 .map(str::trim)
                 .filter(|l| crate::model::valid_account_id(l))
-            {
-                let _ = std::fs::remove_dir_all(profiles.join(name));
+                .filter(|name| !remove_profile(&profiles.join(name)))
+                .collect();
+            if left.is_empty() {
+                let _ = std::fs::remove_file(list);
+            } else {
+                let _ = std::fs::write(list, left.join("\n") + "\n");
             }
-            let _ = std::fs::remove_file(list);
         }
     }
 
@@ -161,6 +165,22 @@ impl AppPaths {
             }
         }
     }
+}
+
+/// Supprime un profil de navigation. Le navigateur de la fermeture précédente peut encore le
+/// tenir quelques instants (Windows) : on insiste un peu. `true` si le dossier n'existe plus.
+fn remove_profile(dir: &Path) -> bool {
+    for attempt in 0..10 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => {}
+        }
+    }
+    false
 }
 
 /// Dossier de l'application portable : celui de l'exécutable, ou sous Linux celui du fichier
@@ -391,5 +411,38 @@ mod tests {
             lock_data(&dir, Duration::ZERO),
             DataLock::Unavailable
         ));
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_deleted_is_tried_again_next_time() {
+        let data = std::env::temp_dir().join(format!("giveaway-ig-reset-{}", std::process::id()));
+        let paths = AppPaths {
+            webview: data.join("webview"),
+            data: data.clone(),
+            portable: true,
+            setup: Setup::Portable,
+        };
+        let (locked, free) = ("a1b2c3", "d4e5f6");
+        std::fs::create_dir_all(paths.profile_dir(free)).unwrap();
+        // Un fichier à la place du dossier : la suppression échoue, comme avec un dossier occupé.
+        std::fs::write(paths.profile_dir(locked), b"x").unwrap();
+        std::fs::write(&paths.webview, b"x").unwrap();
+        std::fs::write(data.join(PENDING_DELETE), format!("{locked}\n{free}\n")).unwrap();
+        paths.request_webview_reset();
+
+        paths.apply_pending_reset();
+        assert!(!paths.profile_dir(free).exists());
+        assert!(data.join(RESET_MARKER).exists());
+        let left = std::fs::read_to_string(data.join(PENDING_DELETE)).unwrap();
+        assert_eq!(left.trim(), locked);
+
+        // Le dossier est libéré : tout est effacé, plus rien n'est en attente.
+        std::fs::remove_file(paths.profile_dir(locked)).unwrap();
+        std::fs::remove_file(&paths.webview).unwrap();
+        std::fs::create_dir_all(&paths.webview).unwrap();
+        paths.apply_pending_reset();
+        assert!(!paths.webview.exists());
+        assert!(!data.join(RESET_MARKER).exists() && !data.join(PENDING_DELETE).exists());
+        std::fs::remove_dir_all(&data).unwrap();
     }
 }
