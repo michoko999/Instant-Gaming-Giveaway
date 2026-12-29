@@ -1,0 +1,52 @@
+name: Scoop
+
+# Met à jour `bucket/giveaway-ig.json` sur main après une publication, pour que
+# `scoop update giveaway-ig` propose la nouvelle version. Lancé tout seul par « Release » après une
+# publication, quand tu publies un brouillon, ou à la main : Actions → Scoop → Run workflow.
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version publiée, par exemple v2.3.0 (vide = la dernière)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  scoop:
+    name: Manifeste Scoop
+    if: github.event_name != 'release' || (startsWith(github.event.release.tag_name, 'v') && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Manifeste de la version
+        run: |
+          tag="${TAG:-$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
+          python3 .github/scoop/manifest.py "$tag" "$RUNNER_TEMP/SHA256SUMS.txt" "$GITHUB_REPOSITORY" bucket/giveaway-ig.json
+          cat bucket/giveaway-ig.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/giveaway-ig.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Scoop : giveaway-ig ${tag}"
+          git push origin HEAD:main

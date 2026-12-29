@@ -258,6 +258,7 @@ npx tauri build --no-bundle       # ejecutable: src-tauri/target/release/giveawa
 ```bash
 npm run check                                        # tipos TypeScript / Svelte
 npm test                                             # traducciones
+npm run build && npm run test:browser                # script de página e interfaz (Google Chrome)
 cargo test --manifest-path src-tauri/Cargo.toml      # pruebas del núcleo en Rust
 ```
 
