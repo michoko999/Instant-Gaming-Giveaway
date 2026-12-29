@@ -236,7 +236,7 @@ export interface BackupInfo {
   /** Version qui utilisait ces données (inconnue avant la 2.2.0). */
   fromVersion: string | null;
   toVersion: string;
-  reason: 'update' | 'restore';
+  reason: 'update' | 'restore' | 'weekly';
 }
 
 export interface UpdateProgress {

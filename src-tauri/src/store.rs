@@ -1,6 +1,7 @@
 //! Stockage local en JSON, dans le dossier de données de l'application.
 //! Chaque fichier est écrit de façon atomique (fichier temporaire, écriture sur le disque, puis
-//! renommage). Un fichier illisible n'est jamais écrasé : une copie `.bak` est gardée à côté.
+//! renommage). Un fichier illisible n'est jamais écrasé : une copie `.bak` est gardée à côté, et
+//! ce qui manque est repris de la dernière sauvegarde (voir `backup.rs`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -74,20 +75,96 @@ impl Store {
             avatar_cache: HashMap::new(),
         };
         store.migrate_marks();
-        // Une liste récupérée en partie est réécrite tout de suite : l'original est en `.bak`.
+        store.complete_from_backup();
+        // Un fichier récupéré est réécrit tout de suite : l'original est en `.bak`.
         let recovered = |name: &str| store.damaged.iter().any(|d| d == name);
-        let (giveaways, history) = (recovered(GIVEAWAYS_FILE), recovered(HISTORY_FILE));
+        let [settings, giveaways, history, meta, accounts] = [
+            SETTINGS_FILE,
+            GIVEAWAYS_FILE,
+            HISTORY_FILE,
+            META_FILE,
+            ACCOUNTS_FILE,
+        ]
+        .map(recovered);
         let repaired = store.repair_glued_codes();
+        if settings {
+            let _ = store.save_settings();
+        }
         if repaired || giveaways {
             let _ = store.save_giveaways();
         }
         if repaired || history {
             let _ = store.save_history();
         }
-        if first_run_with_accounts {
+        if meta {
+            let _ = store.save_meta();
+        }
+        if first_run_with_accounts || accounts {
             let _ = store.save_accounts();
         }
         store
+    }
+
+    /// Listes abîmées : ajoute aux entrées encore lisibles celles de la dernière sauvegarde.
+    fn complete_from_backup(&mut self) {
+        let damaged = |name: &str| self.damaged.iter().any(|d| d == name);
+        let (giveaways, history) = (damaged(GIVEAWAYS_FILE), damaged(HISTORY_FILE));
+        if history {
+            let key = |h: &HistoryEntry| {
+                let code = h.code.to_ascii_uppercase();
+                (code, h.at, h.account_id().to_string())
+            };
+            let mut seen: HashSet<_> = self.history.iter().map(key).collect();
+            let saved: Vec<HistoryEntry> =
+                from_backup(&self.dir.join(HISTORY_FILE)).unwrap_or_default();
+            for entry in saved {
+                // Un compte retiré depuis la sauvegarde ne revient pas.
+                let known = self
+                    .accounts
+                    .list
+                    .iter()
+                    .any(|a| a.id == entry.account_id());
+                if known && seen.insert(key(&entry)) {
+                    self.history.push(entry);
+                }
+            }
+            self.history.sort_by_key(|h| h.at);
+        }
+        if giveaways {
+            let mut seen: HashSet<_> = self
+                .giveaways
+                .iter()
+                .map(|g| g.code.to_ascii_uppercase())
+                .collect();
+            let saved: Vec<Giveaway> =
+                from_backup(&self.dir.join(GIVEAWAYS_FILE)).unwrap_or_default();
+            for giveaway in saved {
+                if seen.insert(giveaway.code.to_ascii_uppercase()) {
+                    self.giveaways.push(giveaway);
+                }
+            }
+            self.migrate_marks();
+            self.marks_from_history();
+        }
+    }
+
+    /// Reprend de l'historique les participations plus récentes que la sauvegarde.
+    fn marks_from_history(&mut self) {
+        for h in std::mem::take(&mut self.history) {
+            if h.outcome.done_for_month()
+                && self.accounts.list.iter().any(|a| a.id == h.account_id())
+            {
+                let account = h.account_id().to_string();
+                if let Some(g) = self.find_mut(&h.code) {
+                    let mark = g.marks.entry(account).or_default();
+                    if mark.participated_at.is_none_or(|at| at < h.at) {
+                        mark.participated_at = Some(h.at);
+                        mark.outcome = Some(h.outcome);
+                    }
+                }
+            }
+            self.history.push(h);
+        }
     }
 
     /// Reprend les anciens champs « dernière participation » dans les marques du premier compte.
@@ -766,8 +843,15 @@ fn read_json<T: DeserializeOwned + Default>(path: &Path, damaged: &mut Vec<Strin
     };
     parsed.unwrap_or_else(|| {
         set_aside(path, damaged);
-        T::default()
+        from_backup(path).unwrap_or_default()
     })
+}
+
+/// Le même fichier dans la sauvegarde la plus récente où il est lisible.
+fn from_backup<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let name = path.file_name()?.to_str()?;
+    crate::backup::copies(path.parent()?, name)
+        .find_map(|bytes| serde_json::from_slice(without_bom(&bytes)).ok())
 }
 
 /// Lit une liste. Si le fichier est abîmé, les entrées encore lisibles sont gardées.
@@ -1503,5 +1587,81 @@ mod tests {
         let west = FixedOffset::west_opt(7 * 3600).unwrap();
         assert!(!doubt(at(10, 31, 18, &west), at(10, 31, 19, &west), &west));
         assert!(!doubt(at(11, 1, 0, &west), at(11, 3, 12, &west), &west));
+    }
+
+    #[test]
+    fn a_damaged_file_is_completed_from_the_latest_backup() {
+        use crate::backup::{create, Reason};
+        let dir = temp("recover");
+        let at = |day| Utc.with_ymd_and_hms(2026, 11, day, 12, 0, 0).unwrap();
+        let mut store = Store::load(&dir);
+        store.settings.seconds_per_giveaway = 11.0;
+        store.accounts.get_mut(MAIN_ACCOUNT).unwrap().name = Some("Panda".into());
+        store.meta.last_sync = Some(at(5));
+        let codes = ["A", "B", "C"].map(|c| (c.to_string(), "s".to_string()));
+        store.merge_codes(&codes, at(1));
+        store.find_mut("C").unwrap().ignored = true;
+        let done = |store: &mut Store, code: &str, day| {
+            store.record(
+                MAIN_ACCOUNT,
+                code,
+                Outcome::Participated,
+                SessionMode::Auto,
+                None,
+                at(day),
+            )
+        };
+        done(&mut store, "A", 5);
+        store.history.push(HistoryEntry {
+            account: Some("removed".into()),
+            ..store.history[0].clone()
+        });
+        let save = |store: &Store| {
+            store.save_settings().unwrap();
+            store.save_accounts().unwrap();
+            store.save_meta().unwrap();
+            store.save_giveaways().unwrap();
+            store.save_history().unwrap();
+        };
+        save(&store);
+        create(&dir, None, "2.4.0", Reason::Weekly, at(6)).unwrap();
+        store.history.pop();
+        done(&mut store, "B", 7);
+        save(&store);
+        // Sauvegarde plus récente, mais prise quand les fichiers étaient déjà abîmés.
+        let history = fs::read_to_string(dir.join(HISTORY_FILE)).unwrap();
+        for file in [SETTINGS_FILE, ACCOUNTS_FILE, META_FILE, GIVEAWAYS_FILE] {
+            fs::write(dir.join(file), b"\0\0\0\0").unwrap();
+        }
+        let newer = create(&dir, None, "2.4.1", Reason::Update, at(8)).unwrap();
+
+        for first in [true, false] {
+            let store = Store::load(&dir);
+            assert_eq!(store.damaged.is_empty(), !first);
+            assert_eq!(store.settings.seconds_per_giveaway, 11.0);
+            assert_eq!(store.accounts.active().name.as_deref(), Some("Panda"));
+            assert_eq!(store.meta.last_sync, Some(at(5)));
+            assert_eq!(store.giveaways.len(), 3);
+            assert!(store.giveaways.iter().any(|g| g.code == "C" && g.ignored));
+            // B : fait après la sauvegarde, connu par l'historique.
+            assert!(store.session_queue(at(9)).is_empty());
+        }
+
+        // Historique coupé avant B : repris de la sauvegarde la plus récente, sans doublon.
+        let cut = history.rfind('{').unwrap();
+        fs::write(dir.join(HISTORY_FILE), &history[..cut]).unwrap();
+        let codes = |store: &Store| -> Vec<String> {
+            store.history.iter().map(|h| h.code.clone()).collect()
+        };
+        assert_eq!(codes(&Store::load(&dir)), vec!["A", "B"]);
+        // Illisible là aussi : la sauvegarde d'avant sert, sans le compte retiré entre-temps.
+        for file in [
+            dir.join(HISTORY_FILE),
+            dir.join("backups").join(&newer.id).join(HISTORY_FILE),
+        ] {
+            fs::write(file, b"\0\0").unwrap();
+        }
+        assert_eq!(codes(&Store::load(&dir)), vec!["A"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

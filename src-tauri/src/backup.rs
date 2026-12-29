@@ -1,15 +1,16 @@
 //! Sauvegardes des données (réglages, concours, historique, comptes).
 //!
 //! Au premier lancement d'une nouvelle version, avant que les données soient lues (et
-//! éventuellement converties), une copie des fichiers est rangée dans `backups/`. On peut la
-//! restaurer depuis les Paramètres. Les profils de navigation (connexions) et les photos ne
+//! éventuellement converties), une copie des fichiers est rangée dans `backups/`. Une autre est
+//! faite chaque semaine. On peut les restaurer depuis les Paramètres, et un fichier abîmé est
+//! repris tout seul de la plus récente (voir `store.rs`). Les profils de navigation (connexions) et les photos ne
 //! sont pas copiés : ils ne changent pas d'une version à l'autre et peuvent être volumineux.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Fichiers de données sauvegardés.
@@ -22,8 +23,10 @@ pub const FILES: [&str; 5] = [
 ];
 const DIR: &str = "backups";
 const INFO: &str = "backup.json";
-/// Nombre de sauvegardes gardées (les plus anciennes sont supprimées).
+/// Nombre de sauvegardes gardées (les plus anciennes sont supprimées). Celles de la semaine sont
+/// comptées à part : elles ne chassent pas celles faites avant une nouvelle version.
 pub const KEEP: usize = 5;
+pub const KEEP_WEEKLY: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +35,8 @@ pub enum Reason {
     Update,
     /// Juste avant de restaurer une autre sauvegarde.
     Restore,
+    /// Copie de la semaine.
+    Weekly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +81,29 @@ pub fn before_upgrade(data: &Path, current: &str) -> Option<BackupInfo> {
     create(data, previous, current, Reason::Update, Utc::now()).ok()
 }
 
+/// À appeler au démarrage, quand toutes les données ont été lues sans problème : sauvegarde si la
+/// plus récente a plus d'une semaine.
+pub fn weekly(data: &Path, current: &str, now: DateTime<Utc>) -> Option<BackupInfo> {
+    // Rien à garder tant qu'aucun concours n'est suivi (première ouverture).
+    if !data.join("giveaways.json").is_file() {
+        return None;
+    }
+    // Une date dans le futur (horloge déréglée) ne doit pas bloquer les sauvegardes.
+    let recent = |b: &BackupInfo| b.created_at <= now && now - b.created_at < TimeDelta::days(7);
+    if list(data).iter().any(recent) || already_saved(data) {
+        return None;
+    }
+    let version = stored_version(data).flatten();
+    create(data, version, current, Reason::Weekly, now).ok()
+}
+
+/// Contenu d'un fichier dans chaque sauvegarde qui l'a, de la plus récente à la plus ancienne.
+pub fn copies<'a>(data: &'a Path, name: &'a str) -> impl Iterator<Item = Vec<u8>> + 'a {
+    list(data)
+        .into_iter()
+        .filter_map(move |b| fs::read(data.join(DIR).join(b.id).join(name)).ok())
+}
+
 /// Les données sont identiques à une sauvegarde existante (par exemple juste après une
 /// restauration) : inutile d'en refaire une copie.
 fn already_saved(data: &Path) -> bool {
@@ -98,7 +126,7 @@ pub fn create(
     now: DateTime<Utc>,
 ) -> io::Result<BackupInfo> {
     let info = copy_to_backup(data, from_version, current, reason, now)?;
-    prune(data, KEEP, None);
+    prune(data, None);
     Ok(info)
 }
 
@@ -166,14 +194,17 @@ pub fn list(data: &Path) -> Vec<BackupInfo> {
     list
 }
 
-/// Ne garde que les `keep` sauvegardes les plus récentes, et `protected` dans tous les cas.
-fn prune(data: &Path, keep: usize, protected: Option<&str>) {
-    for old in list(data)
+/// Ne garde que les sauvegardes les plus récentes, et `protected` dans tous les cas.
+fn prune(data: &Path, protected: Option<&str>) {
+    let (weekly, others): (Vec<_>, Vec<_>) = list(data)
         .into_iter()
-        .skip(keep)
-        .filter(|b| Some(b.id.as_str()) != protected)
-    {
-        let _ = fs::remove_dir_all(data.join(DIR).join(old.id));
+        .partition(|b| b.reason == Reason::Weekly);
+    let old = weekly
+        .into_iter()
+        .skip(KEEP_WEEKLY)
+        .chain(others.into_iter().skip(KEEP));
+    for backup in old.filter(|b| Some(b.id.as_str()) != protected) {
+        let _ = fs::remove_dir_all(data.join(DIR).join(backup.id));
     }
 }
 
@@ -216,7 +247,7 @@ pub fn restore(data: &Path, id: &str, current: &str) -> Result<(), String> {
     let before =
         copy_to_backup(data, version, current, Reason::Restore, Utc::now()).map_err(failed)?;
     // La sauvegarde restaurée peut être la plus ancienne : elle ne doit pas être supprimée.
-    prune(data, KEEP, Some(id));
+    prune(data, Some(id));
 
     let swapped = FILES.iter().try_for_each(|name| {
         if staged(name).is_file() {
@@ -405,6 +436,40 @@ mod tests {
         fs::write(data.join("history.json"), b"[2]").unwrap();
         fs::write(data.join("meta.json"), [0xff, 0xfe]).unwrap();
         assert!(before_upgrade(&data, "2.2.0").is_some());
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn makes_one_copy_a_week_without_pushing_out_the_others() {
+        let data = temp("weekly");
+        let start = Utc::now() - TimeDelta::days(100);
+        // Première ouverture : rien à garder.
+        fs::write(data.join("meta.json"), b"{}").unwrap();
+        assert!(weekly(&data, "2.4.0", start).is_none());
+        for version in 0..KEEP {
+            fs::write(data.join("history.json"), format!("[{version}]")).unwrap();
+            create(&data, None, "2.4.0", Reason::Update, start).unwrap();
+        }
+        let mut made = 0;
+        for day in 0..60 {
+            fs::write(data.join("giveaways.json"), format!("[{day}]")).unwrap();
+            let saved = weekly(&data, "2.4.0", start + TimeDelta::days(day));
+            made += usize::from(saved.is_some());
+        }
+        assert_eq!(made, 8);
+        let kept = list(&data);
+        let of = |reason| kept.iter().filter(|b| b.reason == reason).count();
+        assert_eq!(
+            (of(Reason::Update), of(Reason::Weekly)),
+            (KEEP, KEEP_WEEKLY)
+        );
+        // Rien de changé depuis la dernière copie : pas de doublon.
+        let last = fs::read(data.join(DIR).join(&kept[0].id).join("giveaways.json")).unwrap();
+        fs::write(data.join("giveaways.json"), last).unwrap();
+        assert!(weekly(&data, "2.4.0", Utc::now()).is_none());
+        // Sauvegarde datée du futur (horloge déréglée) : on continue à en faire.
+        fs::write(data.join("giveaways.json"), b"[99]").unwrap();
+        assert!(weekly(&data, "2.4.0", start - TimeDelta::days(30)).is_some());
         let _ = fs::remove_dir_all(&data);
     }
 }

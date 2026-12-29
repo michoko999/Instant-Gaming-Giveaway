@@ -71,7 +71,7 @@
     }
   }
 
-  // Sauvegardes automatiques (avant chaque nouvelle version) : restauration d'un second clic.
+  // Sauvegardes automatiques (chaque semaine et avant chaque nouvelle version) : restauration d'un second clic.
   let backups = $state<BackupInfo[]>([]);
   let confirmRestore = $state<string | null>(null);
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
@@ -82,6 +82,7 @@
       .catch(() => (backups = []));
   });
   function backupLabel(b: BackupInfo): string {
+    if (b.reason === 'weekly') return t('set.backupWeekly');
     return b.reason === 'restore' ? t('set.backupBeforeRestore') : t('set.backupBeforeVersion', { v: b.toVersion });
   }
   async function askRestore(id: string) {

@@ -251,10 +251,11 @@ export const fr = {
   'set.installed': 'Version installée : les données sont dans ton dossier utilisateur',
   'set.scoop': 'Installée avec Scoop : Scoop garde les données d\'une version à l\'autre',
   'set.backups': 'Sauvegardes',
-  'set.backupsHint': 'Une copie de tes données est faite avant chaque nouvelle version. Restaurer remet les données de ce moment-là et redémarre l\'application.',
-  'set.backupsNone': 'Une copie de tes données sera faite automatiquement avant chaque nouvelle version.',
+  'set.backupsHint': 'Une copie de tes données est faite chaque semaine et avant chaque nouvelle version. Restaurer remet les données de ce moment-là et redémarre l\'application.',
+  'set.backupsNone': 'Une copie de tes données sera faite automatiquement chaque semaine et avant chaque nouvelle version.',
   'set.backupBeforeVersion': 'Avant le passage à la version {v}',
   'set.backupBeforeRestore': 'Avant une restauration',
+  'set.backupWeekly': 'Copie de la semaine',
   'set.restore': 'Restaurer',
   'set.restoreConfirm': 'Confirmer',
   'set.report': 'Un problème ?',
@@ -305,7 +306,7 @@ export const fr = {
   'error.source-empty': 'aucun concours trouvé : la page a peut-être changé',
   'error.save-failed': 'Impossible d\'enregistrer tes données. Vérifie l\'espace disque et l\'accès au dossier de données.',
   'sync.failed': 'Listes non récupérées : {list}',
-  'data.damaged': 'Un fichier de données était abîmé ({files}). Ce qui était lisible a été gardé, et une copie .bak est dans le dossier de données.',
+  'data.damaged': 'Un fichier de données était abîmé ({files}). Ce qui était lisible a été gardé, complété par la dernière sauvegarde. Une copie .bak est dans le dossier de données.',
 };
 
 export type DictKey = keyof typeof fr;

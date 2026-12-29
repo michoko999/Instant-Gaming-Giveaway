@@ -47,6 +47,9 @@ fn main() {
             let version = env!("CARGO_PKG_VERSION");
             backup::before_upgrade(&paths.data, version);
             let mut store = Store::load(&paths.data);
+            if store.damaged.is_empty() {
+                backup::weekly(&paths.data, version, chrono::Utc::now());
+            }
             if store.meta.app_version.as_deref() != Some(version) {
                 store.meta.app_version = Some(version.to_string());
                 let _ = store.save_meta();
