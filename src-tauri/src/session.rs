@@ -383,6 +383,8 @@ async fn run(
                                 // Pause et reprise sont traitées par `wait_page`.
                                 Wait::Control(control) => {
                                     stop = control.stops();
+                                    // Page encore en chargement : elle ne recevra pas le script.
+                                    state.set_script(None);
                                     let grace = if automation::stop_script(&app) {
                                         grace
                                     } else {
