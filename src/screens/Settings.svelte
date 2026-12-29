@@ -54,9 +54,9 @@
 
   const LIMITS = [20, 40, 80, 0];
 
-  async function toggleSource(source: Source) {
-    if (!s) return;
-    await saveSettings({ sources: s.sources.map((x) => (x.id === source.id ? { ...x, enabled: !x.enabled } : x)) });
+  function toggleSource({ id, enabled }: Source) {
+    // D'après les réglages du moment : deux sources changées coup sur coup le sont toutes les deux.
+    return saveSettings(({ sources }) => ({ sources: sources.map((x) => (x.id === id ? { ...x, enabled: !enabled } : x)) }));
   }
 
   async function addSource(event: SubmitEvent) {

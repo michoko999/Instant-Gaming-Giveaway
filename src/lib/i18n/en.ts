@@ -13,6 +13,7 @@ export const en: Dict = {
   'account.manage': 'Manage accounts',
   'account.doneMonth': 'This month: {n}',
   'account.connectedAs': 'Signed in as {name}',
+  'account.duplicate': 'This is the same Instant Gaming account as “{name}”. Log out here, then log in to the other account.',
   'account.switched': 'Active account: {name}',
   'set.accounts': 'Instant Gaming accounts',
   'set.accountsHint': 'Each account has its own sign-in, monthly tracking and history. Giveaway rules often allow only one entry per person: one account per person.',

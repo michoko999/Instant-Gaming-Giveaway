@@ -139,6 +139,40 @@ describe('comportement', { concurrency: 6 }, () => {
     assert.equal(changed, 2);
   });
 
+  behaviour('deux sources désactivées coup sur coup le sont toutes les deux', {}, async (page) => {
+    await goto(page, 3);
+    await page.evaluate(() => {
+      const save = window.__ui.replies.save_settings;
+      window.__ui.replies.save_settings = async (args) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return save(args);
+      };
+      for (const name of ['premiere', 'deuxieme']) document.querySelector(`input.switch[aria-label="${name}"]`).click();
+    });
+    await page.waitForTimeout(900);
+    assert.deepEqual(await page.evaluate(() => window.__ui.overview.settings.sources.map((s) => s.enabled)), [false, false, true]);
+  });
+
+  behaviour('le même compte Instant Gaming connecté deux fois est signalé', { prepare: () => {
+    for (const account of window.__ui.overview.accounts) account.profileUrl = 'https://www.instant-gaming.com/fr/user/le-meme';
+    window.__ui.replies.verify_login = () => true;
+  } }, async (page) => {
+    await goto(page, 3);
+    await page.getByRole('button', { name: 'Vérifier', exact: false }).first().click();
+    assert.match(await toast(page), /même compte Instant Gaming que « Autre »/);
+  });
+
+  behaviour('« → » gardée enfoncée ne passe qu’un seul concours', {}, async (page) => {
+    await page.evaluate((p) => {
+      window.__ui.replies.session_control = () => null;
+      window.__ui.emit('session-progress', p);
+    }, PROGRESS);
+    await page.getByText('CONCOURSASSEZLONG12').first().waitFor();
+    for (let i = 0; i < 4; i++) await page.keyboard.down('ArrowRight');
+    await page.keyboard.up('ArrowRight');
+    assert.deepEqual(await calls(page, 'session_control'), [{ action: 'skip' }]);
+  });
+
   behaviour('une source en panne est signalée, avec son nom', { prepare: () => {
     window.__ui.replies.sync_lists = () => ({ added: 0, sources: [{ id: 'a', name: 'premiere', ok: true, count: 3 }, { id: 'b', name: 'perso', ok: false, error: 'net-timeout', count: 0 }] });
     window.__ui.replies.check_giveaways = () => ({});

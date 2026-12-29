@@ -13,6 +13,7 @@ export const pl: Dict = {
   'account.manage': 'Zarządzaj kontami',
   'account.doneMonth': 'W tym miesiącu: {n}',
   'account.connectedAs': 'Zalogowano jako {name}',
+  'account.duplicate': 'To jest to samo konto Instant Gaming co „{name}”. Wyloguj się tutaj, a potem zaloguj na drugie konto.',
   'account.switched': 'Aktywne konto: {name}',
   'set.accounts': 'Konta Instant Gaming',
   'set.accountsHint': 'Każde konto ma własne logowanie, miesięczne podsumowanie i historię. Regulaminy giveawayów często pozwalają tylko na jedno zgłoszenie na osobę: jedno konto na osobę.',

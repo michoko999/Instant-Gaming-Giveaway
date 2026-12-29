@@ -170,16 +170,18 @@ export function minDelay(settings: Settings | undefined | null): number {
 
 /** Enregistrements l'un après l'autre : deux réglages changés coup sur coup partiraient sinon des
  * mêmes valeurs, et le second annulerait le premier. */
+type Patch = Partial<Settings> | ((current: Settings) => Partial<Settings>);
 let saving: Promise<void> = Promise.resolve();
-export function saveSettings(patch: Partial<Settings>): Promise<void> {
+export function saveSettings(patch: Patch): Promise<void> {
   saving = saving.then(() => applySettings(patch));
   return saving;
 }
 
-async function applySettings(patch: Partial<Settings>) {
+async function applySettings(patch: Patch) {
   if (!app.overview) return;
   try {
-    const next = { ...app.overview.settings, ...patch };
+    const current = app.overview.settings;
+    const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
     const saved = await api.saveSettings(next);
     app.overview.settings = saved;
     app.lang = saved.language;
@@ -352,7 +354,9 @@ export async function verifyLogin(): Promise<boolean> {
     const account = activeAccount();
     if (ok) {
       app.loginPending = false;
-      toast(account?.name ? t('account.connectedAs', { name: account.name }) : t('account.connected'));
+      const same = app.overview?.accounts.find((a) => a.id !== account?.id && a.profileUrl && a.profileUrl === account?.profileUrl);
+      if (same) toast(t('account.duplicate', { name: accountName(same) }), 'error');
+      else toast(account?.name ? t('account.connectedAs', { name: account.name }) : t('account.connected'));
     } else {
       toast(t('onb.notConnected'), 'error');
     }

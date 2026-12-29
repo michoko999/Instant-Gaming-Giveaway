@@ -13,6 +13,7 @@ export const it: Dict = {
   'account.manage': 'Gestisci gli account',
   'account.doneMonth': 'Questo mese: {n}',
   'account.connectedAs': 'Accesso effettuato come {name}',
+  'account.duplicate': 'È lo stesso account Instant Gaming di «{name}». Esci da qui, poi accedi con l\'altro account.',
   'account.switched': 'Account attivo: {name}',
   'set.accounts': 'Account Instant Gaming',
   'set.accountsHint': 'Ogni account ha il proprio accesso, il proprio riepilogo mensile e la propria cronologia. I regolamenti dei giveaway spesso consentono una sola partecipazione a persona: un account per persona.',

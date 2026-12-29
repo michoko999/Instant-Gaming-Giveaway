@@ -12,6 +12,7 @@ export const fr = {
   'account.manage': 'Gérer les comptes',
   'account.doneMonth': 'Ce mois-ci : {n}',
   'account.connectedAs': 'Connecté en tant que {name}',
+  'account.duplicate': 'Tu es connecté ici au même compte Instant Gaming que « {name} ». Déconnecte-toi, puis connecte l\'autre compte.',
   'account.switched': 'Compte actif : {name}',
   'set.accounts': 'Comptes Instant Gaming',
   'set.accountsHint': 'Chaque compte a sa propre connexion, son suivi du mois et son historique. Le règlement des concours n\'autorise souvent qu\'une participation par personne : un compte par personne.',

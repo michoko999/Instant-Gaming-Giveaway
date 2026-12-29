@@ -13,6 +13,7 @@ export const es: Dict = {
   'account.manage': 'Gestionar las cuentas',
   'account.doneMonth': 'Este mes: {n}',
   'account.connectedAs': 'Sesión iniciada como {name}',
+  'account.duplicate': 'Es la misma cuenta de Instant Gaming que «{name}». Cierra sesión aquí y conecta la otra cuenta.',
   'account.switched': 'Cuenta activa: {name}',
   'set.accounts': 'Cuentas de Instant Gaming',
   'set.accountsHint': 'Cada cuenta tiene su propio inicio de sesión, su seguimiento mensual y su historial. Las bases de los sorteos suelen permitir una sola participación por persona: una cuenta por persona.',

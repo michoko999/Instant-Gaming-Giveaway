@@ -16,7 +16,8 @@
 
   // Raccourcis clavier : Espace = pause / reprise, Échap = arrêter, → = passer.
   function keys(event: KeyboardEvent) {
-    if (!s || event.ctrlKey || event.altKey || event.metaKey) return;
+    // Une touche gardée enfoncée ne compte qu'une fois (sinon « → » passerait toute la liste).
+    if (!s || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target as HTMLElement | null;
     if (target && (target.closest('input, textarea, select') || target.isContentEditable)) return;
     if (event.key === ' ' || event.code === 'Space') {
