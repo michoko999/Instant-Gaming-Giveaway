@@ -9,6 +9,7 @@
     "build": "node scripts/prepare-assets.mjs && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "node --test scripts/i18n.test.mjs",
+    "test:browser": "node --test tests/page-script.test.mjs tests/ui.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -22,6 +23,7 @@
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tauri-apps/cli": "^2.13.1",
     "@tsconfig/svelte": "^5.0.9",
+    "playwright-core": "^1.66.1",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^7.1.2",

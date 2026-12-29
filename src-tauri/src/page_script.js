@@ -1,5 +1,5 @@
-// Script injecté dans la fenêtre Instant Gaming. Les mots __TOKEN__, __MODE__, __CODE__, __ENDED__ et
-// __HOST__ sont remplacés par `automation.rs`. Testé par `tests/page-script.test.mjs`.
+// Script injecté dans la fenêtre Instant Gaming. Les mots en majuscules entre doubles soulignés sont
+// remplacés par `automation.rs`. Testé dans un navigateur par `tests/page-script.test.mjs`.
 (() => {
   const TOKEN = __TOKEN__;
   if (window.__giveawayIg === TOKEN) return;
@@ -113,12 +113,12 @@
     if (participating()) { report('already'); return; }
     if (MODE === 'watch') {
       // Mode manuel : le bouton est amené au centre et entouré, c'est toi qui cliques.
-      let shown = false;
+      let marked = false;
       for (;;) {
-        if (!shown) {
+        if (!marked) {
           const b = findButton();
           if (b) {
-            shown = true;
+            marked = true;
             b.scrollIntoView({ block: 'center', behavior: 'smooth' });
             b.style.outline = '3px solid #FFD27A';
             b.style.outlineOffset = '4px';

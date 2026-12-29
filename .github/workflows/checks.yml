@@ -1,6 +1,6 @@
 name: Vérifications
 
-# Types, traductions, format, clippy et tests. Appelé par « Build » (chaque pull request) et par
+# Types, traductions, interface, format, clippy et tests. Appelé par « Build » (chaque pull request) et par
 # « Release » : rien n'est publié si une vérification échoue.
 on:
   workflow_call:
@@ -41,6 +41,8 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      # Script de page et interface dans Google Chrome (déjà installé), sur un faux site local.
+      - run: npm run test:browser
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml

@@ -1,0 +1,204 @@
+// Interface construite (dossier dist, après `npm run build`), essayée dans un vrai navigateur avec une
+// fausse partie Rust (ui-mock.js) : mise en page dans toutes les langues, et comportements sensibles.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { launch, serve } from './browser.mjs';
+
+const DIST = fileURLToPath(new URL('../dist/', import.meta.url));
+const MOCK = readFileSync(new URL('./ui-mock.js', import.meta.url), 'utf8');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.svg': 'image/svg+xml' };
+
+const PROGRESS = {
+  state: 'running', mode: 'auto', index: 12, total: 40, current: 'CONCOURSASSEZLONG12', participated: 9, already: 2, opened: 0, ended: 0,
+  errors: 1, skipped: 0, pending: 1, remainingSecs: 320, countdown: null,
+};
+const SUMMARY = {
+  startedAt: '2026-01-10T10:00:00Z', finishedAt: '2026-01-10T10:20:00Z', mode: 'auto', total: 40, participated: 30, already: 4, opened: 0,
+  ended: 1, errors: 2, skipped: 0, pending: ['CONCOURSASSEZLONG1'], stopped: true, stopReason: 'captcha', limited: 40,
+};
+const CHECKED = { total: 9, active: 5, ended: 3, unknown: 1, blocked: false, offline: false, cancelled: false, changed: false };
+
+let server;
+let browser;
+before(async () => {
+  assert.ok(existsSync(join(DIST, 'index.html')), 'lancer `npm run build` avant');
+  server = await serve((url) => {
+    const file = join(DIST, url.pathname === '/' ? 'index.html' : url.pathname);
+    if (!file.startsWith(DIST) || !existsSync(file)) return { status: 404 };
+    return { headers: { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }, body: readFileSync(file) };
+  });
+  browser = await launch(server);
+});
+after(async () => {
+  await browser?.close();
+  server?.close();
+});
+
+/** Ouvre l'interface. `prepare` est exécuté dans la page juste avant elle, pour changer les réponses. */
+async function open({ lang = 'fr', size = [1280, 860], prepare, arg } = {}) {
+  const page = await browser.newPage({ viewport: { width: size[0], height: size[1] }, locale: lang });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript({ content: `window.__lang = ${JSON.stringify(lang)};\n${MOCK}` });
+  if (prepare) await page.addInitScript(prepare, arg);
+  await page.goto('http://app.test/');
+  await page.waitForSelector('.content button');
+  return { page, errors };
+}
+const behaviour = (name, options, run) =>
+  it(name, { timeout: 30_000 }, async () => {
+    const { page, errors } = await open(options);
+    try {
+      await run(page);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+const goto = (page, index) => page.locator('nav button').nth(index).click();
+const toast = async (page) => (await page.locator('.toast span').innerText({ timeout: 4000 })).trim();
+const calls = (page, command) => page.evaluate((c) => window.__ui.calls.filter(([name]) => name === c).map(([, args]) => args), command);
+
+/** Éléments qui dépassent de la fenêtre, ou page qui défile de côté. */
+const overflow = () => {
+  const found = [];
+  for (const element of document.querySelectorAll('button, h1, h2, p, input, select, .chip, dd, dt, label, .mono')) {
+    const { left, right, width } = element.getBoundingClientRect();
+    if (width && (right > innerWidth + 1 || left < -1)) found.push(`${element.tagName} « ${(element.innerText || element.id).slice(0, 30)} »`);
+  }
+  const content = document.querySelector('.content');
+  if (content.scrollWidth > content.clientWidth + 1) found.push('défilement horizontal');
+  return found;
+};
+
+describe('mise en page', { concurrency: 7 }, () => {
+  for (const lang of ['fr', 'en', 'es', 'de', 'it', 'pt', 'pl']) {
+    it(`rien ne dépasse (${lang})`, { timeout: 60_000 }, async () => {
+      for (const size of [[1280, 860], [1000, 700], [720, 520]]) {
+        const { page, errors } = await open({ lang, size });
+        const look = async (screen) => {
+          await page.waitForTimeout(350);
+          assert.deepEqual(await page.evaluate(overflow), [], `${screen}, ${size.join('×')}`);
+        };
+        await look('accueil');
+        await page.evaluate(() => {
+          window.__ui.replies.sync_lists = () => ({ sources: [], added: 0 });
+          window.__ui.hold('check_giveaways');
+        });
+        await page.locator('button.refresh').first().click();
+        await page.evaluate(() => window.__ui.emit('check-progress', { done: 128, total: 246, active: 90, ended: 30, unknown: 8, code: 'A', status: 'active' }));
+        await look('accueil, pendant une vérification');
+        for (const [index, screen] of [[1, 'concours'], [2, 'historique'], [3, 'paramètres']]) {
+          await goto(page, index);
+          await look(screen);
+        }
+        for (const state of ['running', 'login']) {
+          await page.evaluate((p) => window.__ui.emit('session-progress', p), { ...PROGRESS, state });
+          await look(`session (${state})`);
+        }
+        await page.evaluate((s) => window.__ui.emit('session-finished', s), SUMMARY);
+        await look('bilan');
+        assert.deepEqual(errors, []);
+        await page.close();
+      }
+    });
+  }
+});
+
+describe('comportement', { concurrency: 6 }, () => {
+  behaviour('démarrage en échec : « Réessayer » ouvre l’application', { prepare: () => {
+    window.__ui.normal = window.__ui.replies.get_overview;
+    window.__ui.replies.get_overview = () => { throw 'internal-lock'; };
+  } }, async (page) => {
+    await page.evaluate(() => (window.__ui.replies.get_overview = window.__ui.normal));
+    await page.locator('.loading button').click();
+    await page.waitForSelector('nav button');
+  });
+
+  behaviour('deux réglages changés coup sur coup sont gardés tous les deux', {}, async (page) => {
+    await goto(page, 3);
+    await page.waitForSelector('input.switch');
+    await page.evaluate(() => {
+      const save = window.__ui.replies.save_settings;
+      window.__ui.replies.save_settings = async (args) => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return save(args);
+      };
+      window.__ui.before = structuredClone(window.__ui.overview.settings);
+      for (const input of [...document.querySelectorAll('input.switch')].slice(0, 2)) input.click();
+    });
+    await page.waitForFunction(() => window.__ui.calls.filter(([c]) => c === 'save_settings').length === 2);
+    await page.waitForTimeout(400);
+    const changed = await page.evaluate(() => {
+      const { before, overview: { settings } } = window.__ui;
+      return Object.keys(before).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(settings[key])).length;
+    });
+    assert.equal(changed, 2);
+  });
+
+  behaviour('une source en panne est signalée, avec son nom', { prepare: () => {
+    window.__ui.replies.sync_lists = () => ({ added: 0, sources: [{ id: 'a', name: 'premiere', ok: true, count: 3 }, { id: 'b', name: 'perso', ok: false, error: 'net-timeout', count: 0 }] });
+    window.__ui.replies.check_giveaways = () => ({});
+  } }, async (page) => {
+    await page.locator('button.refresh').first().click();
+    assert.match(await toast(page), /perso/);
+  });
+
+  for (const [what, expected] of [['offline', /ne répond pas/], ['blocked', /ralentir/], ['cancelled', /Vérification arrêtée/]]) {
+    behaviour(`vérification terminée avant la fin (${what}) : c’est dit`, {
+      arg: { ...CHECKED, [what]: true },
+      prepare: (report) => {
+        window.__ui.replies.sync_lists = () => ({ added: 0, sources: [] });
+        window.__ui.replies.check_giveaways = () => report;
+      },
+    }, async (page) => {
+      await page.locator('button.refresh').first().click();
+      assert.match(await toast(page), expected);
+    });
+  }
+
+  behaviour('« Arrêter la vérification » apparaît seulement pendant une vérification', { prepare: () => {
+    window.__ui.replies.sync_lists = () => ({ added: 0, sources: [] });
+    window.__ui.answer = window.__ui.hold('check_giveaways');
+  } }, async (page) => {
+    const stop = page.getByRole('button', { name: 'Arrêter la vérification' });
+    assert.equal(await stop.count(), 0);
+    await page.locator('button.refresh').first().click();
+    await stop.click();
+    assert.equal((await calls(page, 'cancel_check')).length, 1);
+    await page.evaluate((report) => window.__ui.answer(report), { ...CHECKED, cancelled: true });
+    await stop.waitFor({ state: 'detached' });
+  });
+
+  behaviour('session disparue : « Arrêter » ramène à l’accueil', {}, async (page) => {
+    await page.locator('.content .btn-primary.btn-lg').click();
+    await page.getByRole('button', { name: 'Arrêter' }).click();
+    await page.waitForSelector('nav button');
+  });
+
+  behaviour('interface rechargée pendant une session : elle est retrouvée', {
+    arg: { ...PROGRESS, state: 'paused' },
+    prepare: (progress) => Object.assign(window.__ui.overview, { session: progress, sessionRunning: true }),
+  }, async (page) => {
+    await page.getByText('CONCOURSASSEZLONG12').first().waitFor();
+    await page.getByRole('button', { name: 'Reprendre' }).waitFor();
+  });
+
+  behaviour('fichier abîmé : l’utilisateur est prévenu', { prepare: () => (window.__ui.overview.damagedFiles = ['history.json']) }, async (page) => {
+    assert.match(await toast(page), /history\.json/);
+  });
+
+  behaviour('données impossibles à écrire : l’utilisateur est prévenu', {}, async (page) => {
+    await page.evaluate(() => window.__ui.emit('save-failed'));
+    assert.ok((await toast(page)).length > 10);
+  });
+
+  behaviour('les sauvegardes disent pourquoi elles ont été faites', {}, async (page) => {
+    await goto(page, 3);
+    const labels = await page.locator('.backup .faint').allInnerTexts();
+    assert.deepEqual(labels, ['Copie de la semaine', 'Avant le passage à la version 2.2.0', 'Avant une restauration']);
+  });
+});
