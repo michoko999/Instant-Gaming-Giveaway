@@ -2,7 +2,7 @@
   import Avatar from '../lib/Avatar.svelte';
   import Icon from '../lib/Icon.svelte';
   import Ring from '../lib/Ring.svelte';
-  import { api, type Outcome } from '../lib/api';
+  import { api, type Outcome, type SessionAction } from '../lib/api';
   import { accountName, activeAccount, app, clockTime, controlSession as control, duration, endMulti, fail, nextAccountNow, shortMessage, t } from '../lib/state.svelte';
 
   const s = $derived(app.session);
@@ -16,20 +16,17 @@
 
   // Raccourcis clavier : Espace = pause / reprise, Échap = arrêter, → = passer.
   function keys(event: KeyboardEvent) {
-    // Une touche gardée enfoncée ne compte qu'une fois (sinon « → » passerait toute la liste).
-    if (!s || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!s || event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target as HTMLElement | null;
     if (target && (target.closest('input, textarea, select') || target.isContentEditable)) return;
-    if (event.key === ' ' || event.code === 'Space') {
+    // Une touche gardée enfoncée ne compte qu'une fois (sinon « → » passerait toute la liste).
+    const act = (action: SessionAction) => {
       event.preventDefault();
-      control(paused || needsLogin ? 'resume' : 'pause');
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      control('stop');
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      control('skip');
-    }
+      if (!event.repeat) control(action);
+    };
+    if (event.key === ' ' || event.code === 'Space') act(paused || needsLogin ? 'resume' : 'pause');
+    else if (event.key === 'Escape') act('stop');
+    else if (event.key === 'ArrowRight') act('skip');
   }
 
   // Série « tous les comptes » : compte en cours, compte suivant pendant la pause.

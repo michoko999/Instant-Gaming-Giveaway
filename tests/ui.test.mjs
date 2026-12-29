@@ -173,6 +173,17 @@ describe('comportement', { concurrency: 6 }, () => {
     assert.deepEqual(await calls(page, 'session_control'), [{ action: 'skip' }]);
   });
 
+  behaviour('Espace gardé enfoncé sur « Pause » met en pause une seule fois', {}, async (page) => {
+    await page.evaluate((p) => {
+      window.__ui.replies.session_control = () => null;
+      window.__ui.emit('session-progress', p);
+    }, PROGRESS);
+    await page.getByRole('button', { name: 'Pause' }).focus();
+    for (let i = 0; i < 4; i++) await page.keyboard.down('Space');
+    await page.keyboard.up('Space');
+    assert.deepEqual(await calls(page, 'session_control'), [{ action: 'pause' }]);
+  });
+
   behaviour('une source en panne est signalée, avec son nom', { prepare: () => {
     window.__ui.replies.sync_lists = () => ({ added: 0, sources: [{ id: 'a', name: 'premiere', ok: true, count: 3 }, { id: 'b', name: 'perso', ok: false, error: 'net-timeout', count: 0 }] });
     window.__ui.replies.check_giveaways = () => ({});
