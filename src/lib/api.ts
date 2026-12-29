@@ -190,6 +190,7 @@ export interface SourceResult {
   name: string;
   ok: boolean;
   count: number;
+  /** Code traduit (`error.<code>`), ou « HTTP 404 ». */
   error: string | null;
 }
 
@@ -205,8 +206,12 @@ export interface CheckReport {
   active: number;
   ended: number;
   unknown: number;
-  /** Site injoignable, ou pages devenues illisibles. */
-  problem: 'site-unreachable' | 'site-changed' | null;
+  /** Le site a demandé de ralentir : vérification arrêtée avant la fin. */
+  blocked: boolean;
+  /** Le site ne répond plus : vérification arrêtée avant la fin. */
+  offline: boolean;
+  /** Le site répond, mais aucune page n'a pu être lue. */
+  changed: boolean;
 }
 
 export interface ImportReport {

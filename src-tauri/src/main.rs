@@ -5,6 +5,7 @@ mod automation;
 mod backup;
 mod checker;
 mod commands;
+mod lock;
 mod model;
 mod session;
 mod sources;
@@ -12,29 +13,13 @@ mod state;
 mod store;
 mod update;
 
-use std::time::Duration;
-
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::state::{AppPaths, AppState, DataLock};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+use crate::lock::DataLock;
+use crate::state::{AppPaths, AppState};
 use crate::store::Store;
-
-/// Temps laissé à l'instance précédente pour se fermer (mise à jour, restauration).
-const LOCK_WAIT: Duration = Duration::from_secs(5);
-
-/// Message affiché si l'application est déjà ouverte sur les mêmes données.
-fn already_open(lang: &str) -> &'static str {
-    match lang {
-        "fr" => "Giveaway IG est déjà ouvert.",
-        "es" => "Giveaway IG ya está abierto.",
-        "de" => "Giveaway IG ist bereits geöffnet.",
-        "pt" => "O Giveaway IG já está aberto.",
-        "it" => "Giveaway IG è già aperto.",
-        "pl" => "Giveaway IG jest już otwarte.",
-        _ => "Giveaway IG is already open.",
-    }
-}
 
 fn main() {
     tauri::Builder::default()
@@ -43,14 +28,13 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let paths = AppPaths::resolve(app.handle());
-            // Avant de toucher au moindre fichier : une autre instance s'en sert peut-être.
-            let data_lock = match state::lock_data(&paths.data, LOCK_WAIT) {
-                DataLock::Held(file) => Some(file),
-                DataLock::Unavailable => None,
-                DataLock::Busy => {
+            // Avant de toucher aux données : une seule application par dossier.
+            let data_lock = match lock::acquire(&paths.data) {
+                DataLock::Free(file) => file,
+                DataLock::Taken => {
                     let handle = app.handle().clone();
                     app.dialog()
-                        .message(already_open(&store::saved_language(&paths.data)))
+                        .message(lock::already_open(&store::saved_language(&paths.data)))
                         .title("Giveaway IG")
                         .show(move |_| handle.exit(0));
                     return Ok(());
@@ -87,6 +71,10 @@ fn main() {
             // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte l'application.
             if window.label() == "main" {
                 if let WindowEvent::Destroyed = event {
+                    // Déjà écrit à chaque concours : seulement au cas où la dernière écriture a échoué.
+                    if let Some(state) = window.try_state::<AppState>() {
+                        state.save_before_exit();
+                    }
                     window.app_handle().exit(0);
                 }
             }

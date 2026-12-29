@@ -293,12 +293,15 @@
         <section class="card glass">
           <h2>{t('set.sources')}</h2>
           {#each s.sources as source (source.id)}
+            {@const last = source.enabled ? app.sources[source.id] : undefined}
             <div class="line">
               <span class="stack min0">
                 <span class="mono src">{source.name}</span>
                 <span class="faint small ellipsis">{source.url}</span>
-                {#if source.enabled && app.sourceErrors[source.id]}
-                  <span class="small problem">{shortMessage(app.sourceErrors[source.id])}</span>
+                {#if last}
+                  <span class="small" class:muted={last.ok} class:failed={!last.ok}>
+                    {last.ok ? t('set.sourceCount', { n: last.count }) : shortMessage(last.error)}
+                  </span>
                 {/if}
               </span>
               <div class="row">
@@ -524,6 +527,9 @@
     flex: 1 1 220px;
     line-height: 1.45;
   }
+  .failed {
+    color: var(--coral);
+  }
   .btn.danger {
     color: var(--coral);
     background: color-mix(in srgb, var(--coral) 12%, transparent);
@@ -544,9 +550,6 @@
   }
   .small {
     font-size: 12px;
-  }
-  .problem {
-    color: var(--coral);
   }
   .foot {
     margin: 0 0 8px;

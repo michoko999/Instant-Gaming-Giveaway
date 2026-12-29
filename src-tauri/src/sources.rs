@@ -21,7 +21,7 @@ const HEADER_WORDS: [&str; 9] = [
 
 /// Taille maximale d'une liste ou d'une page, une fois décompressée. Les listes viennent de sites
 /// externes : une réponse sans fin ne doit pas remplir la mémoire.
-const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +30,7 @@ pub struct SourceResult {
     pub name: String,
     pub ok: bool,
     pub count: usize,
-    /// Code d'erreur traduit par l'interface (« source-timeout »…), ou « HTTP 404 ».
+    /// Code traduit par l'interface (`error.<code>`), ou « HTTP 404 ».
     pub error: Option<String>,
 }
 
@@ -207,7 +207,7 @@ pub fn parse_file(text: &str) -> Vec<String> {
 /// Lit le JSON communautaire { "alive": [...], "dead": [...] }.
 pub fn parse_alive_json(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|_| "source-json".to_string())?;
+        .map_err(|_| "source-format".to_string())?;
     let read = |key: &str| -> Vec<String> {
         value
             .get(key)
@@ -222,7 +222,7 @@ pub fn parse_alive_json(text: &str) -> Result<(Vec<String>, Vec<String>), String
             .unwrap_or_default()
     };
     if value.get("alive").is_none() {
-        return Err("source-json".into());
+        return Err("source-format".into());
     }
     Ok((read("alive"), read("dead")))
 }
@@ -240,7 +240,7 @@ pub async fn read_text(mut response: Response) -> Result<String, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| short_error(&e))? {
         if bytes.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err("source-too-big".into());
+            return Err("source-too-large".into());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -249,11 +249,11 @@ pub async fn read_text(mut response: Response) -> Result<String, String> {
 
 fn short_error(e: &reqwest::Error) -> String {
     if e.is_timeout() {
-        "source-timeout".into()
+        "net-timeout".into()
     } else if e.is_connect() {
-        "source-connect".into()
+        "net-connect".into()
     } else {
-        "source-network".into()
+        "net-error".into()
     }
 }
 
@@ -418,6 +418,30 @@ mod tests {
             guess_kind("https://www.ledemondujeu.com/jeux-concours-instant-gaming.com.html"),
             SourceKind::Page
         );
+    }
+
+    #[test]
+    fn community_list_is_clean() {
+        let list = include_str!("../../List-Uncheck.csv");
+        let mut seen = std::collections::HashSet::new();
+        for (i, line) in list
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty())
+        {
+            let code = extract_code(line).unwrap_or_else(|| panic!("ligne {} : {line}", i + 1));
+            assert!(
+                line.trim().ends_with(&format!("/giveaway/{code}")),
+                "ligne {} : {line}",
+                i + 1
+            );
+            assert!(
+                seen.insert(code.to_ascii_uppercase()),
+                "ligne {} en double : {code}",
+                i + 1
+            );
+        }
+        assert!(seen.len() > 200);
     }
 
     #[test]

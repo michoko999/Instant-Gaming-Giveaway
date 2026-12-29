@@ -24,6 +24,15 @@ const ACCOUNTS_FILE: &str = "accounts.json";
 pub const AVATARS_DIR: &str = "avatars";
 const MAX_HISTORY: usize = 20_000;
 
+/// Langue enregistrée dans les réglages, sans rien charger d'autre.
+pub fn saved_language(dir: &Path) -> String {
+    fs::read(dir.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)).ok())
+        .and_then(|v| v.get("language")?.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 pub struct Store {
     dir: PathBuf,
     pub settings: Settings,
@@ -685,15 +694,6 @@ pub fn same_month(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     a.year() == b.year() && a.month() == b.month()
 }
 
-/// Langue enregistrée, lue sans rien modifier (les données appartiennent à une autre instance).
-pub fn saved_language(dir: &Path) -> String {
-    fs::read(dir.join(SETTINGS_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Settings>(without_bom(&bytes)).ok())
-        .unwrap_or_default()
-        .language
-}
-
 /// Contenu d'un fichier de données ; `None` s'il n'existe pas encore.
 /// Sous Windows, un antivirus ou une synchronisation peut le bloquer un instant : on réessaie.
 fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -1260,6 +1260,31 @@ mod tests {
         assert!(merged.marks[MAIN_ACCOUNT].participated_at.is_some());
         assert!(store.history.iter().all(|h| !h.code.ends_with("https")));
         assert!(!store.repair_glued_codes());
+    }
+
+    #[test]
+    fn damaged_files_are_set_aside_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("giveaway-ig-damaged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Texte qui n'est pas de l'UTF-8 : illisible, mais gardé de côté.
+        let damaged = b"[{\"code\":\"\xff\xfe\"}]".to_vec();
+        fs::write(dir.join(HISTORY_FILE), &damaged).unwrap();
+        let store = Store::load(&dir);
+        assert!(store.history.is_empty());
+        store.save_history().unwrap();
+        assert_eq!(fs::read(dir.join("history.json.bak")).unwrap(), damaged);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn winner_with_an_accented_profile_is_recognised() {
+        let mut store = Store::in_memory();
+        store.accounts.get_mut(MAIN_ACCOUNT).unwrap().profile = Some("Michöko-99".into());
+        let winners = crate::checker::parse_winners(
+            r#"window.giveaway = { winners: [{"nickname":"x","profile_url":"https:\/\/www.instant-gaming.com\/fr\/user\/Mich%C3%B6ko-99"}] }"#,
+        );
+        assert_eq!(store.record_wins("A", &winners, Utc::now()).len(), 1);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use crate::automation::{self, ScriptMode, Visibility};
 use crate::backup::{self, BackupInfo};
-use crate::checker::{self, giveaway_url};
+use crate::checker::{self, giveaway_url, CheckEnd};
 use crate::model::*;
 use crate::session::{self, Control, Progress};
 use crate::sources::{self, SourceResult};
@@ -73,9 +73,12 @@ pub struct CheckReport {
     active: usize,
     ended: usize,
     unknown: usize,
-    /// Problème à signaler : « site-unreachable » (le site ne répond pas ou bloque les demandes)
-    /// ou « site-changed » (il répond, mais aucune page n'a pu être lue).
-    problem: Option<&'static str>,
+    /// Le site a demandé de ralentir : la vérification s'est arrêtée avant la fin.
+    blocked: bool,
+    /// Le site ne répond plus : la vérification s'est arrêtée avant la fin.
+    offline: bool,
+    /// Le site répond, mais aucune page n'a pu être lue : sa présentation a sans doute changé.
+    changed: bool,
 }
 
 #[derive(Serialize)]
@@ -221,14 +224,18 @@ pub async fn sync_lists(app: AppHandle) -> CmdResult<SyncReport> {
 
 /// Un concours terminé est revérifié au plus tard après ce délai : s'il revient, on le reprend.
 const RECHECK_ENDED_DAYS: i64 = 7;
+/// Un concours ouvert vérifié depuis moins longtemps n'est pas redemandé au site
+/// (une session repère de toute façon un concours qui vient de se terminer).
+const RECHECK_ACTIVE_HOURS: i64 = 12;
 
 /// `scope` : "unknown" (jamais vérifiés), "full" (tous, terminés compris) ou "all"
-/// (actifs, inconnus, et terminés pas revérifiés depuis une semaine).
+/// (inconnus, ouverts pas vérifiés depuis 12 h, terminés pas revérifiés depuis une semaine).
 #[tauri::command]
 pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckReport> {
     let state = app.state::<AppState>();
     let _busy = BusyGuard::acquire(&state)?;
     let stale_before = Utc::now() - chrono::Duration::days(RECHECK_ENDED_DAYS);
+    let recent_after = Utc::now() - chrono::Duration::hours(RECHECK_ACTIVE_HOURS);
     let (lang, codes) = {
         let store = state.store.lock().map_err(lock_err)?;
         let codes: Vec<String> = store
@@ -238,7 +245,11 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
             .filter(|g| match scope.as_str() {
                 "unknown" => g.status == Status::Unknown,
                 "full" => true,
-                _ => g.status != Status::Ended || g.checked_at.is_none_or(|at| at < stale_before),
+                _ => match g.status {
+                    Status::Unknown => true,
+                    Status::Active => g.checked_at.is_none_or(|at| at < recent_after),
+                    Status::Ended => g.checked_at.is_none_or(|at| at < stale_before),
+                },
             })
             .map(|g| g.code.clone())
             .collect();
@@ -255,10 +266,10 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         status: Status::Unknown,
     };
     let mut new_wins: Vec<Win> = Vec::new();
-    let mut reached = 0;
-    let finished = checker::check_all(&state.client, &lang, codes, |code, page| {
+    let mut answers = 0;
+    let end = checker::check_all(&state.client, &lang, codes, |code, page| {
         let status = page.status;
-        reached += usize::from(page.reached);
+        answers += usize::from(!page.unreachable);
         progress.done += 1;
         match status {
             Status::Active => progress.active += 1,
@@ -287,16 +298,10 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
     if !new_wins.is_empty() {
         let _ = app.emit("wins-found", &new_wins);
     }
-    let problem = if !finished || (total > 0 && reached == 0) {
-        Some("site-unreachable")
-    } else if scope != "unknown" && reached >= 5 && progress.active + progress.ended == 0 {
-        Some("site-changed")
-    } else {
-        None
-    };
     let mut store = state.store.lock().map_err(lock_err)?;
-    // Une vérification ratée ne compte pas : elle sera refaite au prochain démarrage.
-    if problem.is_none() {
+    // Vérifier seulement les nouveaux ne compte pas : sinon, en ouvrant l'application souvent,
+    // les concours déjà connus ne seraient jamais revérifiés.
+    if scope != "unknown" && end != CheckEnd::Offline {
         store.meta.last_check = Some(Utc::now());
     }
     store.save_giveaways().map_err(|e| e.to_string())?;
@@ -306,7 +311,10 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         active: progress.active,
         ended: progress.ended,
         unknown: progress.unknown,
-        problem,
+        blocked: end == CheckEnd::Blocked,
+        offline: end == CheckEnd::Offline,
+        // Les concours jamais vus peuvent tous être faux : on ne conclut que sur les autres.
+        changed: scope != "unknown" && answers >= 5 && progress.active + progress.ended == 0,
     })
 }
 
@@ -479,8 +487,9 @@ async fn open_ig_for_active(app: &AppHandle, url: &str, visibility: Visibility) 
     }
 }
 
-/// La fenêtre Instant Gaming est libre : ni session, ni vérification de compte en cours.
-fn window_free(state: &AppState) -> CmdResult<()> {
+/// La fenêtre Instant Gaming ne sert ni à une session ni à une vérification de connexion
+/// (celle-ci la fermerait sous les yeux de l'utilisateur).
+fn ensure_window_free(state: &AppState) -> CmdResult<()> {
     if state.session_running() {
         return Err("session-running".into());
     }
@@ -493,7 +502,7 @@ fn window_free(state: &AppState) -> CmdResult<()> {
 #[tauri::command]
 pub async fn open_login(app: AppHandle) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    window_free(&state)?;
+    ensure_window_free(&state)?;
     let lang = state
         .store
         .lock()
@@ -612,6 +621,7 @@ async fn save_identity(state: &AppState, account: &str, identity: automation::Id
     }
     store.forget_avatar(account);
     let _ = store.save_accounts();
+    state.paths.keep_profile(account);
 }
 
 /// Vérifie si le compte actif est connecté et lit son pseudo et sa photo.
@@ -819,7 +829,7 @@ pub async fn remove_account(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub async fn open_giveaway(app: AppHandle, code: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    window_free(&state)?;
+    ensure_window_free(&state)?;
     let code = sources::extract_code(&code).ok_or_else(|| "invalid-code".to_string())?;
     let lang = state
         .store
@@ -913,17 +923,13 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
     // Le téléchargement peut durer plusieurs minutes : une session a pu commencer entre-temps, et
     // remplacer l'application la couperait net. Ce garde empêche aussi d'en démarrer une.
     let _guard = ProbeGuard::acquire(&state).map_err(|_| "update-busy".to_string())?;
-    let launch = |command: &mut std::process::Command| -> CmdResult<()> {
-        state.release_data();
-        command.spawn().map(|_| ()).map_err(|_| {
-            state.retake_data();
-            "update-restart".to_string()
-        })
-    };
     if kind == update::Kind::WindowsSetup {
         // Version installée : le nouvel installateur fait la mise à jour puis relance l'appli.
         let setup = update::stage_setup(&state.paths.data, &bytes)?;
-        launch(std::process::Command::new(&setup).args(update::SETUP_ARGS))?;
+        std::process::Command::new(&setup)
+            .args(update::SETUP_ARGS)
+            .spawn()
+            .map_err(|_| "update-restart".to_string())?;
     } else {
         // L'exe portable sous Windows, le fichier .AppImage sous Linux.
         let exe = target;
@@ -932,7 +938,7 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         if let Some(dir) = exe.parent() {
             relaunch.current_dir(dir);
         }
-        launch(&mut relaunch)?;
+        relaunch.spawn().map_err(|_| "update-restart".to_string())?;
     }
     automation::close_ig(&app);
     app.exit(0);
@@ -998,7 +1004,6 @@ pub fn restore_backup(app: AppHandle, id: String) -> CmdResult<()> {
     let _store = state.store.lock().map_err(lock_err)?;
     backup::restore(&state.paths.data, &id, env!("CARGO_PKG_VERSION"))?;
     automation::close_ig(&app);
-    state.release_data();
     app.restart();
 }
 

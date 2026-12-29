@@ -136,21 +136,19 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
     Array.from(document.querySelectorAll('#giveaway-app button')).find((b) =>
       /particip|teilnehm|partecip|weź udział|wez udzial/i.test(b.innerText || ''));
 
-  // Mode manuel : la page du concours a déjà été affichée, l'utilisateur est allé ailleurs
-  // (par exemple pour se connecter). Le concours n'est pas terminé pour autant.
-  const SEEN = '__giveawayIgSeen';
+  // Mode manuel : la page du concours s'est déjà affichée dans cette fenêtre. La quitter (pour se
+  // connecter, voir un jeu, un autre concours…) ne veut pas dire que le concours est terminé.
+  const SEEN = 'giveaway-ig-seen';
   const seen = () => { try { return sessionStorage.getItem(SEEN) === TOKEN; } catch (e) { return false; } };
   const markSeen = () => { try { sessionStorage.setItem(SEEN, TOKEN); } catch (e) { /* stockage bloqué */ } };
 
   (async () => {
     const page = (location.pathname.match(/\/giveaway\/([^/]+)/i) || [])[1];
-    if (MODE === 'watch' && web && (!onSite || (seen() && (page || '').toLowerCase() !== CODE.toLowerCase()))) {
-      report(loggedOut() ? 'login' : 'away');
-      return;
-    }
+    const elsewhere = (page || '').toLowerCase() !== CODE.toLowerCase();
+    if (MODE === 'watch' && web && (!onSite || (elsewhere && seen()))) return;
     if (!page) {
       if (MODE === 'probe') connectedReport();
-      else if (MODE === 'auto' && loggedOut()) report('login');
+      else if (loggedOut()) report('login');
       else if (realPage()) report('ended', 'redirect');
       else report('unreachable');
       return;
@@ -165,10 +163,24 @@ const SCRIPT_TEMPLATE: &str = r#"(() => {
     }
     if (MODE === 'probe') { connectedReport(); return; }
     if (ended()) { report('ended'); return; }
-    if (MODE !== 'watch' && loggedOut()) { report('login'); return; }
+    if (loggedOut()) { report('login'); return; }
     if (participating()) { report('already'); return; }
     if (MODE === 'watch') {
-      for (;;) { await sleep(400); if (participating()) { report('participated'); return; } }
+      // Mode manuel : le bouton est amené au centre et entouré, c'est toi qui cliques.
+      let shown = false;
+      for (;;) {
+        if (!shown) {
+          const b = findButton();
+          if (b) {
+            shown = true;
+            b.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            b.style.outline = '3px solid #FFD27A';
+            b.style.outlineOffset = '4px';
+          }
+        }
+        await sleep(400);
+        if (participating()) { report('participated'); return; }
+      }
     }
     const button = findButton();
     if (!button) { report(captchaVisible() ? 'captcha' : 'nobutton'); return; }
