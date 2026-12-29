@@ -699,7 +699,8 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
     match result {
         Ok(Some(identity)) => {
             save_identity(&state, &account, identity).await;
-            automation::close_ig(&app);
+            // Attendre la fermeture : son signal arrêterait une session lancée juste après.
+            automation::close_ig_and_wait(&app).await;
             Ok(true)
         }
         Ok(None) => {
@@ -711,7 +712,7 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
                 let _ = store.save_accounts();
             }
             if silent {
-                automation::close_ig(&app);
+                automation::close_ig_and_wait(&app).await;
             } else if let Some(window) = automation::ig_window(&app) {
                 automation::reveal(&window);
             }
@@ -719,7 +720,7 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
         }
         Err(e) => {
             if silent {
-                automation::close_ig(&app);
+                automation::close_ig_and_wait(&app).await;
             }
             Err(e)
         }

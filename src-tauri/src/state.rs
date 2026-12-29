@@ -306,13 +306,15 @@ impl AppState {
         }
     }
 
-    /// Écrit l'historique avant de quitter. Il l'est déjà à chaque concours : seulement au cas où
-    /// la dernière écriture a échoué. N'attend pas le verrou longtemps : une restauration le garde
-    /// jusqu'au redémarrage.
+    /// Écrit le suivi avant de quitter : une vérification de la liste en cours n'est écrite qu'à la
+    /// fin, et la dernière écriture d'une session a pu échouer. N'attend pas le verrou longtemps :
+    /// une restauration le garde jusqu'au redémarrage.
     pub fn save_before_exit(&self) {
         for _ in 0..20 {
             if let Ok(store) = self.store.try_lock() {
                 let _ = store.save_history();
+                let _ = store.save_giveaways();
+                let _ = store.save_meta();
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));

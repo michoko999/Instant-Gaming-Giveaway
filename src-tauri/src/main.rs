@@ -71,7 +71,7 @@ fn main() {
             // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte l'application.
             if window.label() == "main" {
                 if let WindowEvent::Destroyed = event {
-                    // Déjà écrit à chaque concours : seulement au cas où la dernière écriture a échoué.
+                    // Fermée pendant une vérification de la liste : ce qui a déjà été lu est gardé.
                     if let Some(state) = window.try_state::<AppState>() {
                         state.save_before_exit();
                     }
