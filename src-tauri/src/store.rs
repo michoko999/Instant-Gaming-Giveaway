@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -23,6 +23,8 @@ const ACCOUNTS_FILE: &str = "accounts.json";
 /// Dossier des photos de profil, dans le dossier de données.
 pub const AVATARS_DIR: &str = "avatars";
 const MAX_HISTORY: usize = 20_000;
+/// Concours suivis au plus : une source externe déréglée ne doit pas en ajouter sans fin.
+const MAX_GIVEAWAYS: usize = 10_000;
 
 /// Langue enregistrée dans les réglages, sans rien charger d'autre.
 pub fn saved_language(dir: &Path) -> String {
@@ -247,9 +249,7 @@ impl Store {
     fn done_count(&self, account: &str, now: DateTime<Utc>) -> usize {
         self.history
             .iter()
-            .filter(|h| {
-                h.account_id() == account && h.outcome.done_for_month() && same_month(h.at, now)
-            })
+            .filter(|h| h.account_id() == account && counts_for_month(h.outcome, h.at, now))
             .map(|h| h.code.to_ascii_uppercase())
             .collect::<HashSet<_>>()
             .len()
@@ -322,6 +322,7 @@ impl Store {
                         g.sources.push(source.clone());
                     }
                 }
+                None if self.giveaways.len() >= MAX_GIVEAWAYS => {}
                 None => {
                     self.giveaways.push(Giveaway {
                         code: code.clone(),
@@ -371,7 +372,7 @@ impl Store {
             Some(Mark {
                 participated_at: Some(at),
                 outcome: Some(outcome),
-            }) => outcome.done_for_month() && same_month(*at, now),
+            }) => counts_for_month(*outcome, *at, now),
             _ => false,
         }
     }
@@ -537,15 +538,13 @@ impl Store {
     /// Statistiques du compte actif.
     pub fn stats(&self, now: DateTime<Utc>) -> Stats {
         let mut stats = Stats::default();
-        let mut done: HashSet<String> = HashSet::new();
         let months = last_months(now, 12);
         let mut monthly = vec![0usize; months.len()];
         let active = self.accounts.active().id.clone();
         for h in self.history.iter().filter(|h| h.account_id() == active) {
-            let this_month = same_month(h.at, now);
             if h.outcome.counts_as_participation() {
                 stats.total_participations += 1;
-                if this_month {
+                if same_month(h.at, now) {
                     stats.this_month += 1;
                 }
                 let local = h.at.with_timezone(&Local);
@@ -556,11 +555,8 @@ impl Store {
                     monthly[i] += 1;
                 }
             }
-            if this_month && h.outcome.done_for_month() {
-                done.insert(h.code.to_ascii_uppercase());
-            }
         }
-        stats.done_this_month = done.len();
+        stats.done_this_month = self.done_count(&active, now);
         stats.monthly = months
             .iter()
             .zip(monthly)
@@ -692,6 +688,33 @@ fn image_mime(file: &str) -> &'static str {
 pub fn same_month(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     let (a, b) = (a.with_timezone(&Local), b.with_timezone(&Local));
     a.year() == b.year() && a.month() == b.month()
+}
+
+/// Résultat noté à `at` : le concours est fait pour tout le mois de `now`.
+fn counts_for_month(outcome: Outcome, at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    outcome.done_for_month() && same_month(at, now) && !needs_second_look(outcome, at, now, &Local)
+}
+
+/// Début de mois pendant lequel un « déjà inscrit » peut encore parler du mois précédent.
+const MONTH_START_DAYS: u32 = 2;
+
+/// On ne sait pas à quelle heure Instant Gaming remet les participations à zéro. Un résultat noté
+/// tout au début du mois peut donc concerner le mois précédent : le concours est revérifié une
+/// fois, à partir du 3, au lieu d'être passé pendant tout le mois. S'il était bien fait, le site
+/// répond « déjà inscrit » et il n'est plus reproposé.
+fn needs_second_look<Tz: TimeZone>(
+    outcome: Outcome,
+    at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    zone: &Tz,
+) -> bool {
+    let local = at.with_timezone(zone);
+    let doubtful = match outcome {
+        Outcome::Already => true,
+        // Participation faite ici : douteuse seulement si, ailleurs, le mois n'avait pas commencé.
+        _ => at.month() != local.month(),
+    };
+    doubtful && local.day() <= MONTH_START_DAYS && now.with_timezone(zone).day() > MONTH_START_DAYS
 }
 
 /// Contenu d'un fichier de données ; `None` s'il n'existe pas encore.
@@ -1425,5 +1448,60 @@ mod tests {
         assert_eq!(wins("en/9-buy-elden-ring-pc-steam/"), 1);
         store.forget_account_data(MAIN_ACCOUNT);
         assert!(store.meta.wins.is_empty());
+    }
+
+    #[test]
+    fn already_entered_on_the_first_days_is_checked_again_once() {
+        let day = |d: u32| {
+            Local
+                .with_ymd_and_hms(2026, 11, d, 12, 0, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut store = Store::in_memory();
+        store.merge_codes(&[("OLD".into(), "s".into())], day(1));
+        store.set_status("OLD", Status::Active, day(1));
+        let already = |store: &mut Store, at| {
+            store.record(
+                MAIN_ACCOUNT,
+                "OLD",
+                Outcome::Already,
+                SessionMode::Auto,
+                None,
+                at,
+            )
+        };
+        already(&mut store, day(1));
+        // Pas de nouvelle visite à chaque session pendant les deux premiers jours.
+        assert!(store.session_queue(day(1)).is_empty());
+        assert!(store.session_queue(day(2)).is_empty());
+        // Revérifié à partir du 3, une seule fois.
+        assert_eq!(store.session_queue(day(3)), vec!["OLD"]);
+        assert_eq!(store.stats(day(3)).done_this_month, 0);
+        already(&mut store, day(3));
+        assert!(store.session_queue(day(3)).is_empty());
+        assert!(store.session_queue(day(28)).is_empty());
+        assert_eq!(store.stats(day(28)).done_this_month, 1);
+    }
+
+    #[test]
+    fn an_entry_made_here_is_doubted_only_ahead_of_utc() {
+        use chrono::FixedOffset;
+        let at = |month, day, hour, zone: &FixedOffset| {
+            zone.with_ymd_and_hms(2026, month, day, hour, 0, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let doubt =
+            |from, to, zone: &FixedOffset| needs_second_look(Outcome::Participated, from, to, zone);
+        // Auckland : le 1er à midi, c'est encore le mois précédent en temps universel.
+        let east = FixedOffset::east_opt(13 * 3600).unwrap();
+        assert!(!doubt(at(11, 1, 12, &east), at(11, 2, 12, &east), &east));
+        assert!(doubt(at(11, 1, 12, &east), at(11, 3, 12, &east), &east));
+        assert!(!doubt(at(11, 1, 14, &east), at(11, 3, 12, &east), &east));
+        // Los Angeles : le dernier soir du mois n'est pas reproposé en boucle.
+        let west = FixedOffset::west_opt(7 * 3600).unwrap();
+        assert!(!doubt(at(10, 31, 18, &west), at(10, 31, 19, &west), &west));
+        assert!(!doubt(at(11, 1, 0, &west), at(11, 3, 12, &west), &west));
     }
 }
