@@ -4,6 +4,7 @@
 mod automation;
 mod backup;
 mod checker;
+mod closing;
 mod commands;
 mod lock;
 mod model;
@@ -71,15 +72,24 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte l'application.
-            if window.label() == "main" {
-                if let WindowEvent::Destroyed = event {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } if closing::must_ask(window) => {
+                    api.prevent_close();
+                    closing::ask(window);
+                }
+                // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte
+                // l'application.
+                WindowEvent::Destroyed => {
                     // Fermée pendant une vérification de la liste : ce qui a déjà été lu est gardé.
                     if let Some(state) = window.try_state::<AppState>() {
                         state.save_before_exit();
                     }
                     window.app_handle().exit(0);
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -92,6 +102,7 @@ fn main() {
             commands::remove_source,
             commands::sync_lists,
             commands::check_giveaways,
+            commands::cancel_check,
             commands::list_giveaways,
             commands::set_ignored,
             commands::import_list,

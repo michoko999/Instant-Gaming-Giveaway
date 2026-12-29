@@ -289,6 +289,8 @@ export const en: Dict = {
   'recap.stopWarning': 'Stopped to be safe: the site showed a warning. Wait before starting again.',
   'recap.stopCaptcha': 'Stopped to be safe: the site asked for a verification. Finish by hand with manual mode, or wait a few hours.',
   'recap.stopErrors': 'Stopped: several giveaways in a row did not respond. Check your connection or try again later.',
+  'check.stop': 'Stop the check',
+  'check.cancelled': 'Check stopped. What was already checked is kept.',
   'check.blocked': 'Instant Gaming is asking to slow down: the check stopped. Try again in a few hours.',
   'check.offline': 'Instant Gaming is not responding: the check stopped. Check your connection.',
   'check.changed': 'No page could be read: Instant Gaming may have changed its site. Check whether a new version of the app is available.',

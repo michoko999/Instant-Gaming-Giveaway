@@ -289,6 +289,8 @@ export const pt: Dict = {
   'recap.stopWarning': 'Parado por prudência: o site mostrou um aviso. Espera antes de recomeçar.',
   'recap.stopCaptcha': 'Parado por prudência: o site pediu uma verificação. Termina à mão com o modo manual ou espera umas horas.',
   'recap.stopErrors': 'Parado: vários giveaways seguidos não responderam. Verifica a ligação ou tenta mais tarde.',
+  'check.stop': 'Parar a verificação',
+  'check.cancelled': 'Verificação parada. O que já foi verificado fica guardado.',
   'check.blocked': 'O Instant Gaming pede para abrandar: a verificação parou. Tenta de novo daqui a umas horas.',
   'check.offline': 'O Instant Gaming não responde: a verificação parou. Verifica a tua ligação.',
   'check.changed': 'Não foi possível ler nenhuma página: a Instant Gaming pode ter mudado o site. Vê se há uma nova versão da aplicação.',

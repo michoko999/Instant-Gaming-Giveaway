@@ -204,6 +204,8 @@ pub enum CheckEnd {
     Blocked,
     /// Plusieurs pages d'affilée sont restées sans réponse.
     Offline,
+    /// L'utilisateur l'a arrêtée.
+    Cancelled,
 }
 
 /// Page « trop de requêtes » ou défi anti-robot (Cloudflare) à la place de la page demandée.

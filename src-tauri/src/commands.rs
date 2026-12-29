@@ -77,6 +77,8 @@ pub struct CheckReport {
     blocked: bool,
     /// Le site ne répond plus : la vérification s'est arrêtée avant la fin.
     offline: bool,
+    /// Arrêtée par l'utilisateur avant la fin.
+    cancelled: bool,
     /// Le site répond, mais aucune page n'a pu être lue : sa présentation a sans doute changé.
     changed: bool,
 }
@@ -228,6 +230,13 @@ const RECHECK_ENDED_DAYS: i64 = 7;
 /// (une session repère de toute façon un concours qui vient de se terminer).
 const RECHECK_ACTIVE_HOURS: i64 = 12;
 
+/// Arrête la vérification de la liste en cours. Ce qui a déjà été lu est gardé.
+#[tauri::command]
+pub fn cancel_check(state: State<'_, AppState>) {
+    // Sans effet si aucune vérification n'est en cours : la suivante n'est pas annulée.
+    state.cancel_check.notify_waiters();
+}
+
 /// `scope` : "unknown" (jamais vérifiés), "full" (tous, terminés compris) ou "all"
 /// (inconnus, ouverts pas vérifiés depuis 12 h, terminés pas revérifiés depuis une semaine).
 #[tauri::command]
@@ -267,7 +276,7 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
     };
     let mut new_wins: Vec<Win> = Vec::new();
     let mut answers = 0;
-    let end = checker::check_all(&state.client, &lang, codes, |code, page| {
+    let check = checker::check_all(&state.client, &lang, codes, |code, page| {
         let status = page.status;
         answers += usize::from(!page.unreachable);
         progress.done += 1;
@@ -293,15 +302,20 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
             }
         }
         let _ = app.emit("check-progress", progress.clone());
-    })
-    .await;
+    });
+    // Arrêtée par l'utilisateur : les pages en cours de lecture sont abandonnées.
+    let end = tokio::select! {
+        end = check => end,
+        () = state.cancel_check.notified() => CheckEnd::Cancelled,
+    };
     if !new_wins.is_empty() {
         let _ = app.emit("wins-found", &new_wins);
     }
     let mut store = state.store.lock().map_err(lock_err)?;
     // Vérifier seulement les nouveaux ne compte pas : sinon, en ouvrant l'application souvent,
     // les concours déjà connus ne seraient jamais revérifiés.
-    if scope != "unknown" && end != CheckEnd::Offline {
+    // Une vérification arrêtée ne compte pas non plus : la prochaine reprendra le reste.
+    if scope != "unknown" && !matches!(end, CheckEnd::Offline | CheckEnd::Cancelled) {
         store.meta.last_check = Some(Utc::now());
     }
     store.save_giveaways().map_err(|e| e.to_string())?;
@@ -313,6 +327,7 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         unknown: progress.unknown,
         blocked: end == CheckEnd::Blocked,
         offline: end == CheckEnd::Offline,
+        cancelled: end == CheckEnd::Cancelled,
         // Les concours jamais vus peuvent tous être faux : on ne conclut que sur les autres.
         changed: scope != "unknown" && answers >= 5 && progress.active + progress.ended == 0,
     })

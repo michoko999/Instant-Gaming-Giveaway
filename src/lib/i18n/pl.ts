@@ -289,6 +289,8 @@ export const pl: Dict = {
   'recap.stopWarning': 'Zatrzymano dla bezpieczeństwa: strona pokazała ostrzeżenie. Odczekaj przed ponownym startem.',
   'recap.stopCaptcha': 'Zatrzymano dla bezpieczeństwa: strona poprosiła o weryfikację. Dokończ ręcznie w trybie ręcznym albo odczekaj kilka godzin.',
   'recap.stopErrors': 'Zatrzymano: kilka giveawayów z rzędu nie odpowiedziało. Sprawdź połączenie lub spróbuj później.',
+  'check.stop': 'Zatrzymaj sprawdzanie',
+  'check.cancelled': 'Sprawdzanie zatrzymane. To, co już sprawdzono, zostanie zachowane.',
   'check.blocked': 'Instant Gaming prosi o zwolnienie: sprawdzanie zostało zatrzymane. Spróbuj ponownie za kilka godzin.',
   'check.offline': 'Instant Gaming nie odpowiada: sprawdzanie zostało zatrzymane. Sprawdź połączenie.',
   'check.changed': 'Nie udało się odczytać żadnej strony: Instant Gaming mogło zmienić swoją witrynę. Sprawdź, czy jest nowa wersja aplikacji.',

@@ -15,6 +15,7 @@
     since,
     startAllAccounts,
     startSession,
+    stopCheck,
     t,
     updateLists,
     winText,
@@ -153,6 +154,11 @@
           {t('home.refresh')}
         {/if}
       </button>
+      {#if app.checking}
+        <button type="button" class="btn btn-quiet refresh" onclick={stopCheck}>
+          <Icon name="stop" size={16} />{t('check.stop')}
+        </button>
+      {/if}
     </div>
 
     <div class="orbit">

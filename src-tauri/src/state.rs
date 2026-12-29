@@ -10,6 +10,7 @@ use reqwest::Client;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::Notify;
 
 use crate::automation::Report;
 use crate::session::{Control, Progress};
@@ -254,6 +255,10 @@ pub struct AppState {
     pub client: Client,
     /// Synchronisation ou vérification en cours.
     pub busy: AtomicBool,
+    /// Demande d'arrêt de la vérification de la liste.
+    pub cancel_check: Notify,
+    /// Confirmation de fermeture affichée, ou fermeture en cours.
+    pub closing: AtomicBool,
     pub session: Mutex<Option<UnboundedSender<Control>>>,
     /// Dernière progression envoyée à l'interface pendant la session en cours.
     pub progress: Mutex<Option<Progress>>,
@@ -277,6 +282,8 @@ impl AppState {
             store: Mutex::new(store),
             client: http_client(),
             busy: AtomicBool::new(false),
+            cancel_check: Notify::new(),
+            closing: AtomicBool::new(false),
             session: Mutex::new(None),
             progress: Mutex::new(None),
             reports: Mutex::new(None),

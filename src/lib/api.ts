@@ -210,6 +210,8 @@ export interface CheckReport {
   blocked: boolean;
   /** Le site ne répond plus : vérification arrêtée avant la fin. */
   offline: boolean;
+  /** Arrêtée par l'utilisateur avant la fin. */
+  cancelled: boolean;
   /** Le site répond, mais aucune page n'a pu être lue. */
   changed: boolean;
 }
@@ -253,6 +255,7 @@ export const api = {
   removeSource: (id: string) => invoke<Settings>('remove_source', { id }),
   sync: () => invoke<SyncReport>('sync_lists'),
   check: (scope: CheckScope) => invoke<CheckReport>('check_giveaways', { scope }),
+  cancelCheck: () => invoke<void>('cancel_check'),
   giveaways: () => invoke<Giveaway[]>('list_giveaways'),
   setIgnored: (code: string, ignored: boolean) => invoke<void>('set_ignored', { code, ignored }),
   importList: () => invoke<ImportReport | null>('import_list'),

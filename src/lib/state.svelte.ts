@@ -210,6 +210,7 @@ export async function updateLists(scope: CheckScope = 'unknown', withSync = true
     app.check = null;
     const report = await api.check(scope);
     if (report.blocked) toast(t('check.blocked'), 'error');
+    else if (report.cancelled) toast(t('check.cancelled'));
     else if (report.offline) toast(t('check.offline'), 'error');
     else if (report.changed) toast(t('check.changed'), 'error');
   } catch (e) {
@@ -220,6 +221,11 @@ export async function updateLists(scope: CheckScope = 'unknown', withSync = true
     app.check = null;
     await refresh().catch(() => {});
   }
+}
+
+/** Arrête la vérification en cours ; `updateLists` se termine alors toute seule. */
+export function stopCheck() {
+  api.cancelCheck().catch(fail);
 }
 
 /** Sessions terminées depuis l'ouverture de l'interface. */

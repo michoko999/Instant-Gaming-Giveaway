@@ -288,6 +288,8 @@ export const fr = {
   'recap.stopWarning': 'Arrêt par prudence : le site a affiché un avertissement. Attends avant de relancer.',
   'recap.stopCaptcha': 'Arrêt par prudence : le site a demandé une vérification. Finis à la main avec le mode manuel, ou attends quelques heures.',
   'recap.stopErrors': 'Arrêt : plusieurs concours d\'affilée n\'ont pas répondu. Vérifie ta connexion ou réessaie plus tard.',
+  'check.stop': 'Arrêter la vérification',
+  'check.cancelled': 'Vérification arrêtée. Ce qui a déjà été vérifié est gardé.',
   'check.blocked': 'Instant Gaming demande de ralentir : la vérification s\'est arrêtée. Réessaie dans quelques heures.',
   'check.offline': 'Instant Gaming ne répond pas : la vérification s\'est arrêtée. Vérifie ta connexion.',
   'check.changed': 'Aucune page n\'a pu être lue : Instant Gaming a peut-être changé son site. Regarde si une nouvelle version de l\'application est disponible.',

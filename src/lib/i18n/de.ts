@@ -290,6 +290,8 @@ export const de: Dict = {
   'recap.stopWarning': 'Vorsichtshalber gestoppt: Die Seite hat eine Warnung angezeigt. Warte, bevor du neu startest.',
   'recap.stopCaptcha': 'Vorsichtshalber gestoppt: Die Seite hat eine Überprüfung verlangt. Mach im manuellen Modus von Hand weiter oder warte ein paar Stunden.',
   'recap.stopErrors': 'Gestoppt: Mehrere Giveaways hintereinander haben nicht geantwortet. Prüfe deine Verbindung oder versuche es später erneut.',
+  'check.stop': 'Prüfung beenden',
+  'check.cancelled': 'Prüfung beendet. Was schon geprüft wurde, bleibt gespeichert.',
   'check.blocked': 'Instant Gaming bittet, langsamer zu machen: Die Prüfung wurde gestoppt. Versuche es in ein paar Stunden erneut.',
   'check.offline': 'Instant Gaming antwortet nicht: Die Prüfung wurde gestoppt. Überprüfe deine Verbindung.',
   'check.changed': 'Keine Seite konnte gelesen werden: Instant Gaming hat seine Website vielleicht geändert. Sieh nach, ob es eine neue Version der App gibt.',
