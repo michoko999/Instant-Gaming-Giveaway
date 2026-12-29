@@ -627,8 +627,8 @@ async fn save_identity(state: &AppState, account: &str, identity: automation::Id
         if identity.name.is_some() {
             a.name = identity.name;
         }
-        if identity.profile.is_some() {
-            a.profile = identity.profile;
+        if let Some(profile) = identity.profile {
+            a.signed_in_as(profile, Utc::now());
         }
         if avatar_file.is_some() {
             a.avatar_file = avatar_file;
@@ -878,7 +878,6 @@ pub fn open_external(app: AppHandle, url: String) -> CmdResult<()> {
         "github.com",
         "www.instant-gaming.com",
         "instant-gaming.com",
-        "signpath.org",
         "www.microsoft.com",
     ];
     if parsed.scheme() != "https" || !allowed.contains(&host.as_str()) {

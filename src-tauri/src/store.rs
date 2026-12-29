@@ -322,11 +322,19 @@ impl Store {
             .collect()
     }
 
+    /// Voir `Account::entries_since`.
+    fn entries_since(&self, account: &str) -> Option<DateTime<Utc>> {
+        let account = self.accounts.list.iter().find(|a| a.id == account)?;
+        account.entries_since
+    }
+
     /// Concours différents faits ce mois-ci par un compte.
     fn done_count(&self, account: &str, now: DateTime<Utc>) -> usize {
+        let since = self.entries_since(account);
         self.history
             .iter()
-            .filter(|h| h.account_id() == account && counts_for_month(h.outcome, h.at, now))
+            .filter(|h| h.account_id() == account && since.is_none_or(|since| h.at >= since))
+            .filter(|h| counts_for_month(h.outcome, h.at, now))
             .map(|h| h.code.to_ascii_uppercase())
             .collect::<HashSet<_>>()
             .len()
@@ -444,12 +452,18 @@ impl Store {
     }
 
     /// Le compte a déjà participé à ce concours pendant le mois civil en cours.
-    fn done_this_month(g: &Giveaway, account: &str, now: DateTime<Utc>) -> bool {
+    /// `since` : date à partir de laquelle ses participations comptent (voir `entries_since`).
+    fn done_this_month(
+        g: &Giveaway,
+        account: &str,
+        since: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> bool {
         match g.marks.get(account) {
             Some(Mark {
                 participated_at: Some(at),
                 outcome: Some(outcome),
-            }) => counts_for_month(*outcome, *at, now),
+            }) => counts_for_month(*outcome, *at, now) && since.is_none_or(|since| *at >= since),
             _ => false,
         }
     }
@@ -465,13 +479,14 @@ impl Store {
     /// Sans cela, quelques pages en erreur en tête de liste arrêteraient chaque session au même
     /// endroit, et la limite par session reprendrait toujours les mêmes concours.
     pub fn session_queue_for(&self, account: &str, now: DateTime<Utc>) -> Vec<String> {
+        let since = self.entries_since(account);
         let mut queue: Vec<(u8, &Giveaway)> = self
             .giveaways
             .iter()
             .filter(|g| g.status == Status::Active && !g.ignored)
             .map(|g| {
                 let last = g.marks.get(account).and_then(|m| m.outcome);
-                let rank = if Self::done_this_month(g, account, now) {
+                let rank = if Self::done_this_month(g, account, since, now) {
                     2
                 } else if matches!(last, Some(Outcome::Error | Outcome::Captcha)) {
                     1
@@ -583,6 +598,7 @@ impl Store {
             let excess = self.history.len() - MAX_HISTORY;
             self.history.drain(0..excess);
         }
+        let since = self.entries_since(account);
         if let Some(g) = self.find_mut(code) {
             if outcome == Outcome::Ended {
                 g.status = Status::Ended;
@@ -591,7 +607,7 @@ impl Store {
             }
             // Une participation réussie ce mois-ci n'est jamais effacée par une erreur ou par
             // une page simplement rouverte.
-            let already_done = Self::done_this_month(g, account, now);
+            let already_done = Self::done_this_month(g, account, since, now);
             let mark = g.marks.entry(account.to_string()).or_default();
             match outcome {
                 Outcome::Opened if already_done => {}
@@ -1663,5 +1679,51 @@ mod tests {
         }
         assert_eq!(codes(&Store::load(&dir)), vec!["A"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn another_instant_gaming_account_starts_from_scratch() {
+        let at = |day| Utc.with_ymd_and_hms(2026, 11, day, 12, 0, 0).unwrap();
+        let mut store = Store::in_memory();
+        store.merge_codes(&[("A".into(), "s".into())], at(5));
+        store.set_status("A", Status::Active, at(5));
+        let sign_in = |store: &mut Store, profile: &str, day| {
+            let account = store.accounts.get_mut(MAIN_ACCOUNT).unwrap();
+            account.signed_in_as(profile.into(), at(day))
+        };
+        let enter = |store: &mut Store, day| {
+            store.record(
+                MAIN_ACCOUNT,
+                "A",
+                Outcome::Participated,
+                SessionMode::Auto,
+                None,
+                at(day),
+            )
+        };
+        sign_in(&mut store, "first-1a2b", 5);
+        enter(&mut store, 6);
+        // Déconnexion puis reconnexion au même compte : rien ne change.
+        store
+            .accounts
+            .get_mut(MAIN_ACCOUNT)
+            .unwrap()
+            .forget_identity();
+        sign_in(&mut store, "First-1a2b", 7);
+        assert!(store.session_queue(at(8)).is_empty());
+        // Autre compte Instant Gaming : il n'a encore participé à rien ce mois-ci.
+        store
+            .accounts
+            .get_mut(MAIN_ACCOUNT)
+            .unwrap()
+            .forget_identity();
+        assert_eq!(store.accounts.active().profile, None);
+        sign_in(&mut store, "second-3c4d", 9);
+        assert_eq!(store.session_queue(at(10)), vec!["A"]);
+        assert_eq!(store.stats(at(10)).done_this_month, 0);
+        enter(&mut store, 10);
+        assert!(store.session_queue(at(11)).is_empty());
+        assert_eq!(store.stats(at(11)).done_this_month, 1);
+        assert_eq!(store.history.len(), 2);
     }
 }

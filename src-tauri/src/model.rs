@@ -310,6 +310,12 @@ pub struct Account {
     /// Dernière lecture du pseudo et de la photo.
     #[serde(default)]
     pub identity_at: Option<DateTime<Utc>>,
+    /// Profil d'avant la déconnexion, pour reconnaître un changement de compte Instant Gaming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_profile: Option<String>,
+    /// Les participations d'avant cette date ont été faites avec un autre compte Instant Gaming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries_since: Option<DateTime<Utc>>,
     pub added_at: DateTime<Utc>,
 }
 
@@ -322,14 +328,25 @@ impl Account {
             avatar_file: None,
             connected: false,
             identity_at: None,
+            last_profile: None,
+            entries_since: None,
             added_at: now,
         }
+    }
+
+    /// Profil lu sur le site après une connexion.
+    pub fn signed_in_as(&mut self, profile: String, now: DateTime<Utc>) {
+        let before = self.profile.as_ref().or(self.last_profile.as_ref());
+        if before.is_some_and(|before| !before.eq_ignore_ascii_case(&profile)) {
+            self.entries_since = Some(now);
+        }
+        self.profile = Some(profile);
     }
 
     pub fn forget_identity(&mut self) {
         self.connected = false;
         self.name = None;
-        self.profile = None;
+        self.last_profile = self.profile.take().or(self.last_profile.take());
         self.avatar_file = None;
         self.identity_at = None;
     }
