@@ -90,7 +90,7 @@ Erscheint eine neue Version, lädt **Aktualisieren** sie aus den Releases dieses
 <td valign="top">
 
 ### 💼 Installer oder portabel, in 7 Sprachen
-Mit einem Klick installieren (ohne Administratorrechte) oder portabel nutzen: Dann liegt alles in einem Ordner `GiveawayIG-data` neben der ausführbaren Datei. Deine Daten werden vor jeder neuen Version gesichert. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Mit einem Klick installieren (ohne Administratorrechte) oder portabel nutzen: Dann liegt alles in einem Ordner `GiveawayIG-data` neben der ausführbaren Datei. Deine Daten werden jede Woche und vor jeder neuen Version gesichert. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>

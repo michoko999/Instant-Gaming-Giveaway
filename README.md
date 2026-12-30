@@ -87,7 +87,7 @@ When a new version is out, **Update** downloads it from this repository's releas
 <td valign="top">
 
 ### 💼 Installer or portable, in 7 languages
-Install it in one click (no admin rights) or keep it portable: then everything is stored in a `GiveawayIG-data` folder next to the executable. Your data is backed up before each new version. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Install it in one click (no admin rights) or keep it portable: then everything is stored in a `GiveawayIG-data` folder next to the executable. Your data is backed up every week and before each new version. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>

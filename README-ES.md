@@ -90,7 +90,7 @@ Cuando sale una nueva versión, **Actualizar** la descarga desde las releases de
 <td valign="top">
 
 ### 💼 Instalador o portable, en 7 idiomas
-Instálala en un clic (sin permisos de administrador) o úsala en portable: entonces todo se guarda en una carpeta `GiveawayIG-data` junto al ejecutable. Tus datos se copian antes de cada nueva versión. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Instálala en un clic (sin permisos de administrador) o úsala en portable: entonces todo se guarda en una carpeta `GiveawayIG-data` junto al ejecutable. Tus datos se copian cada semana y antes de cada nueva versión. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>

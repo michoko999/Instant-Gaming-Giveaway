@@ -90,7 +90,7 @@ Quando sai uma nova versão, **Atualizar** transfere-a das releases deste reposi
 <td valign="top">
 
 ### 💼 Instalador ou portátil, em 7 idiomas
-Instala-a com um clique (sem direitos de administrador) ou usa-a portátil: aí tudo fica numa pasta `GiveawayIG-data` ao lado do executável. Os teus dados são copiados antes de cada nova versão. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Instala-a com um clique (sem direitos de administrador) ou usa-a portátil: aí tudo fica numa pasta `GiveawayIG-data` ao lado do executável. Os teus dados são copiados todas as semanas e antes de cada nova versão. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>

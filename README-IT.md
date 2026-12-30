@@ -90,7 +90,7 @@ Quando esce una nuova versione, **Aggiorna** la scarica dalle release di questo 
 <td valign="top">
 
 ### 💼 Installer o portatile, in 7 lingue
-Installala con un clic (senza diritti di amministratore) o usala portable: allora tutto è salvato in una cartella `GiveawayIG-data` accanto all'eseguibile. I tuoi dati vengono copiati prima di ogni nuova versione. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Installala con un clic (senza diritti di amministratore) o usala portable: allora tutto è salvato in una cartella `GiveawayIG-data` accanto all'eseguibile. I tuoi dati vengono copiati ogni settimana e prima di ogni nuova versione. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>

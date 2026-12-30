@@ -90,7 +90,7 @@ Gdy pojawi się nowa wersja, **Aktualizuj** pobiera ją z wydań tego repozytori
 <td valign="top">
 
 ### 💼 Instalator lub wersja przenośna, w 7 językach
-Zainstaluj jednym kliknięciem (bez uprawnień administratora) albo używaj wersji przenośnej: wtedy wszystko jest zapisywane w folderze `GiveawayIG-data` obok pliku wykonywalnego. Twoje dane są kopiowane przed każdą nową wersją. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Zainstaluj jednym kliknięciem (bez uprawnień administratora) albo używaj wersji przenośnej: wtedy wszystko jest zapisywane w folderze `GiveawayIG-data` obok pliku wykonywalnego. Twoje dane są kopiowane co tydzień i przed każdą nową wersją. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>

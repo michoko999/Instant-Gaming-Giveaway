@@ -87,7 +87,7 @@ Quand une nouvelle version sort, **Mettre à jour** la télécharge depuis les r
 <td valign="top">
 
 ### 💼 Installateur ou portable, en 7 langues
-Installe-la en un clic (sans droits administrateur) ou garde-la en portable : tout est alors rangé dans un dossier `GiveawayIG-data` à côté de l'exécutable. Tes données sont sauvegardées avant chaque nouvelle version. Français, English, Español, Deutsch, Português, Italiano, Polski.
+Installe-la en un clic (sans droits administrateur) ou garde-la en portable : tout est alors rangé dans un dossier `GiveawayIG-data` à côté de l'exécutable. Tes données sont sauvegardées chaque semaine et avant chaque nouvelle version. Français, English, Español, Deutsch, Português, Italiano, Polski.
 
 </td>
 </tr>
