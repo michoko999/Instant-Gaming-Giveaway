@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 
@@ -18,10 +18,20 @@ const NOWHERE = 'http://127.0.0.1:9';
 const DAY = 864e5;
 const at = (days) => new Date(Date.now() - days * DAY).toISOString();
 const running = new Set();
-let port = 9400;
+const PORT = 9400;
+// WebView2 ignore les variables d'environnement d'une application lancée en administrateur (c'est le
+// cas sur GitHub) : le port de pilotage passe par le registre, pour cet exe seulement.
+const KEY = 'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+const powershell = (command) => execFileSync('powershell', ['-NoProfile', '-Command', command], { encoding: 'utf8' });
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
+before(() => {
+  const value = `--remote-debugging-port=${PORT} --proxy-server=${NOWHERE}`;
+  execFileSync('reg', ['add', KEY, '/v', 'GiveawayIG.exe', '/t', 'REG_SZ', '/d', value, '/f'], { stdio: 'ignore' });
+});
+
 after(() => {
+  execFileSync('reg', ['delete', KEY, '/v', 'GiveawayIG.exe', '/f'], { stdio: 'ignore' });
   for (const child of running) execFileSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore' });
 });
 
@@ -52,24 +62,18 @@ function folder(withData) {
 async function open(exe, dir) {
   const file = join(dir, 'GiveawayIG.exe');
   copyFileSync(exe, file);
-  port += 1;
-  const child = spawn(file, [], {
-    cwd: dir,
-    stdio: 'ignore',
-    env: {
-      ...process.env,
-      HTTP_PROXY: NOWHERE,
-      HTTPS_PROXY: NOWHERE,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --proxy-server=${NOWHERE}`,
-    },
-  });
+  const child = spawn(file, [], { cwd: dir, stdio: 'ignore', env: { ...process.env, HTTP_PROXY: NOWHERE, HTTPS_PROXY: NOWHERE } });
   running.add(child);
   const ended = new Promise((resolve) => child.once('exit', resolve)).then(() => running.delete(child));
   let browser;
   for (let i = 0; !browser; i++) {
     assert.ok(running.has(child), `${exe} s'est fermé tout seul`);
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null);
-    assert.ok(browser || i < 90, 'fenêtre WebView2 introuvable');
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`).catch(() => null);
+    if (!browser && i >= 60) {
+      desktop('echec-bureau');
+      const lines = powershell('Get-CimInstance Win32_Process -Filter "Name=\'msedgewebview2.exe\'" | ForEach-Object CommandLine');
+      assert.fail(`fenêtre WebView2 introuvable\n${lines.split('\n').filter((line) => !line.includes('--type=')).join('\n') || 'WebView2 non lancé'}`);
+    }
     if (!browser) await sleep(500);
   }
   const context = browser.contexts()[0];
@@ -84,6 +88,8 @@ async function open(exe, dir) {
     const stopped = await Promise.race([ended.then(() => true), sleep(15000, false)]);
     await browser.close().catch(() => {});
     assert.ok(stopped, 'l’application reste ouverte après un clic sur la croix');
+    // Le port doit être libre avant de lancer l'application suivante.
+    for (let i = 0; i < 40 && (await fetch(`http://127.0.0.1:${PORT}/json/version`).catch(() => null)); i++) await sleep(250);
   };
   return { page, invoke, close, errors };
 }
@@ -93,6 +99,16 @@ const shot = async (page, name) => {
   if (SHOTS) writeFileSync(join(SHOTS, `${name}.png`), image);
   return image;
 };
+
+/** Photo de l'écran entier : ce que verrait une personne, cadre de la fenêtre compris. */
+function desktop(name) {
+  if (!SHOTS) return;
+  powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $image = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $image.Save('${resolve(SHOTS, `${name}.png`)}')`);
+}
 
 /** Part de points nettement différents entre deux captures. */
 const difference = (page, images) =>
@@ -143,6 +159,7 @@ test('mise à jour : les données de la version publiée sont gardées, puis cha
     assert.deepEqual(await facts(app), before);
   });
 
+  desktop('1-bureau');
   await t.test('police et galaxie affichées', async () => {
     await page.locator('.galaxy .stars').waitFor();
     await page.evaluate(() => document.fonts.ready);
