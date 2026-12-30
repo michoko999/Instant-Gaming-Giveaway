@@ -1,12 +1,12 @@
 {
-    "version": "2.3.0",
+    "version": "2.4.0",
     "description": "Keeps track of Instant Gaming giveaways and helps you enter them every month (automatic or manual mode).",
     "homepage": "https://github.com/michoko999/Instant-Gaming-Giveaway",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/michoko999/Instant-Gaming-Giveaway/releases/download/v2.3.0/GiveawayIG.exe",
-            "hash": "9a3c813e52dd94eb446c6462a53dc2be700e418876c55f3aa60b076b441a0c6d"
+            "url": "https://github.com/michoko999/Instant-Gaming-Giveaway/releases/download/v2.4.0/GiveawayIG.exe",
+            "hash": "7cecc48a6998e0016a7ea4d38d6f03e6f3368041eb58a7275ae295f6b061272b"
         }
     },
     "shortcuts": [
