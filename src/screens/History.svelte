@@ -1,22 +1,36 @@
+<script module lang="ts">
+  import type { HistoryEntry } from '../lib/api';
+  // Dernier historique affiché : l'écran s'ouvre rempli, puis se met à jour.
+  let shown: { account: string | undefined; entries: HistoryEntry[] } | null = null;
+</script>
+
+{#snippet count(text: string, n: number)}
+  {text.split(String(n))[0]}<strong>{n}</strong>{text.split(String(n))[1]}
+{/snippet}
+
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import MonthChart from '../lib/MonthChart.svelte';
-  import { api, type HistoryEntry, type Outcome } from '../lib/api';
+  import { api, type Outcome } from '../lib/api';
   import { accountName, activeAccount, app, clockTime, dateTime, fail, shortMessage, t, toast } from '../lib/state.svelte';
 
-  let entries = $state<HistoryEntry[]>([]);
+  const known = shown?.account === activeAccount()?.id ? shown?.entries : undefined;
+  let entries = $state<HistoryEntry[]>(known ?? []);
   // Gains repérés (tous comptes), du plus récent au plus ancien.
   const wins = $derived([...(app.overview?.meta.wins ?? [])].reverse());
   const accountOf = (id: string) => (app.overview?.accounts ?? []).find((a) => a.id === id);
-  let loaded = $state(false);
+  let loaded = $state(known !== undefined);
 
   // Historique du compte actif : rechargé quand on change de compte.
   const accountId = $derived(activeAccount()?.id);
   $effect(() => {
-    void accountId;
+    const account = accountId;
     api
       .history(1000)
-      .then((list) => (entries = list))
+      .then((list) => {
+        entries = list;
+        shown = { account, entries: list };
+      })
       .catch(fail)
       .finally(() => (loaded = true));
   });
@@ -43,42 +57,47 @@
     }
   }
 
-  const chip: Record<Outcome, string> = {
-    participated: 'chip-active',
-    opened: 'chip-active',
-    already: 'chip-unknown',
-    captcha: 'chip-coral',
-    login: 'chip-coral',
-    error: 'chip-coral',
-    ended: 'chip-ended',
-    skipped: 'chip-ended',
+  const total = $derived(stats?.totalParticipations ?? 0);
+  const month = $derived(stats?.thisMonth ?? 0);
+  const left = $derived(app.overview?.counts.queue ?? 0);
+
+  const tag: Record<Outcome, string> = {
+    participated: '',
+    opened: '',
+    already: 'tag-todo',
+    captcha: 'tag-coral',
+    login: 'tag-coral',
+    error: 'tag-coral',
+    ended: 'tag-ended',
+    skipped: 'tag-ended',
   };
 </script>
 
-<div class="screen page">
+<div class="page">
   <header class="head">
-    <h1 class="serif">{t('hist.title')}</h1>
+    <div>
+      <h1>{t('hist.title')}</h1>
+      <p class="muted">
+        {@render count(t('hist.total', { n: total }), total)},
+        {@render count(t('hist.month', { n: month }), month)},
+        {@render count(t('hist.remaining', { n: left }), left)}
+      </p>
+    </div>
     <button type="button" class="btn btn-sm" onclick={exportCsv} disabled={entries.length === 0}>
       <Icon name="download" size={16} />{t('hist.export')}
     </button>
   </header>
-
-  <dl class="stats">
-    <div class="glass"><dd class="serif accent">{stats?.totalParticipations ?? 0}</dd><dt>{t('hist.total')}</dt></div>
-    <div class="glass"><dd class="serif">{stats?.thisMonth ?? 0}</dd><dt>{t('hist.month')}</dt></div>
-    <div class="glass"><dd class="serif">{app.overview?.counts.queue ?? 0}</dd><dt>{t('hist.remaining')}</dt></div>
-  </dl>
 
   {#if wins.length > 0}
     <section class="wins glass" aria-labelledby="wins-title">
       <h2 id="wins-title" class="label">{t('win.history')}</h2>
       {#each wins as w (w.account + w.code + (w.productUrl ?? '') + w.detectedAt)}
         <div class="win">
-          <span class="trophy"><Icon name="trophy" size={18} /></span>
+          <span class="trophy"><Icon name="trophy" size={20} /></span>
           <span class="what">
             <span class="game">{w.product ?? t('win.someGame')}</span>
-            <span class="faint small">
-              <span class="mono">{w.code}</span> · {accountName(accountOf(w.account))} · {dateTime(w.detectedAt)}
+            <span class="faint small detail">
+              <span class="code">{w.code}</span><span>{accountName(accountOf(w.account))}</span><span>{dateTime(w.detectedAt)}</span>
             </span>
           </span>
           {#if w.productUrl}
@@ -99,50 +118,68 @@
     <p class="faint empty">{t('hist.empty')}</p>
   {/if}
 
-  {#each groups as [day, list] (day)}
-    <section class="day glass">
-      <h2 class="label">{day}</h2>
-      {#each list as e (e.at + e.code)}
-        <div class="item">
-          <span class="mono time">{clockTime(e.at)}</span>
-          <span class="mono code">{e.code}</span>
-          <span class="chip {chip[e.outcome]}">{t(`outcome.${e.outcome}`)}</span>
-          <span class="faint small msg">{shortMessage(e.message)}</span>
-          <span class="faint small">{e.mode === 'auto' ? t('hist.auto') : t('hist.manual')}</span>
-        </div>
+  {#if groups.length > 0}
+    <div class="log glass">
+      {#each groups as [day, list] (day)}
+        <section>
+          <h2 class="label">{day}</h2>
+          {#each list as e (e.at + e.code)}
+            <div class="item">
+              <span class="faint small time">{clockTime(e.at)}</span>
+              <span class="code">{e.code}</span>
+              <span class="result">
+                <span class="tag {tag[e.outcome]}">{t(`outcome.${e.outcome}`)}</span>
+                {#if e.message}<span class="faint small">{shortMessage(e.message)}</span>{/if}
+              </span>
+              <span class="faint small">{e.mode === 'auto' ? t('hist.auto') : t('hist.manual')}</span>
+            </div>
+          {/each}
+        </section>
       {/each}
-    </section>
-  {/each}
+    </div>
+  {/if}
 </div>
 
 <style>
-  .wins {
-    padding: 16px 20px;
-    border-radius: 24px;
-    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  .page {
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 8px 30px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
-  .wins h2 {
-    margin: 0 0 6px;
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .head p {
+    margin: 4px 0 0;
+  }
+  strong {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .wins {
+    padding: 16px 20px 8px;
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   }
   .win {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     padding: 10px 0;
   }
   .win + .win {
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid var(--line);
   }
   .trophy {
-    width: 36px;
-    height: 36px;
     flex: none;
-    border-radius: 50%;
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
   .win .what {
     flex: 1;
@@ -154,83 +191,50 @@
   .game {
     font-weight: 500;
   }
-  .page {
-    max-width: 1000px;
-    margin: 0 auto;
-    padding: 8px 40px 40px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .head {
+  .detail {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
+    column-gap: 14px;
   }
-  h1 {
-    margin: 0;
-    font-size: 56px;
-    line-height: 1;
+  .log {
+    padding: 0 20px 8px;
   }
-  .stats {
-    margin: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 12px;
+  .log h2 {
+    padding: 18px 0 10px;
+    color: var(--ink);
   }
-  .stats div {
-    display: flex;
-    flex-direction: column-reverse;
-    padding: 16px 20px;
+  .log h2::first-letter {
+    text-transform: uppercase;
   }
-  .stats dd {
-    margin: 0;
-    font-size: 40px;
-    line-height: 1.1;
-  }
-  .stats dt {
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .accent {
-    color: var(--accent);
-  }
-  .day {
-    padding: 16px 20px 8px;
-  }
-  .day h2 {
-    margin-bottom: 6px;
+  .log section + section h2 {
+    padding-top: 28px;
   }
   .item {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1.6fr) auto;
     align-items: center;
     gap: 14px;
-    min-height: 46px;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    min-height: 44px;
+    padding: 4px 0;
+    border-top: 1px solid var(--line);
   }
-  /* Police à chasse fixe : toutes les heures ont la même largeur, AM/PM compris. */
-  .time {
-    min-width: 72px;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--faint);
-  }
-  .code {
-    width: 200px;
-    font-size: 14px;
-    letter-spacing: 0.04em;
+  .item .code {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .msg {
-    flex: 1;
-    min-width: 80px;
+  .result {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 14px;
+  }
+  /* Chiffres de même largeur : les heures s'alignent. */
+  .time {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   .small {
-    font-size: 12px;
+    font-size: 13px;
   }
   .empty {
     text-align: center;

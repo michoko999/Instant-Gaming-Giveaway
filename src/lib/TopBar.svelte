@@ -33,9 +33,9 @@
 <header class="bar">
   <div class="brand">
     <img src="/panda.png" alt="" class="logo" />
-    <span class="serif name">Giveaway IG</span>
+    <span class="name">Giveaway IG</span>
   </div>
-  <nav class="nav glass">
+  <nav class="nav">
     {#each links as link (link.screen)}
       <button
         type="button"
@@ -53,7 +53,7 @@
   <div class="accounts" bind:this={box}>
     <button
       type="button"
-      class="btn account"
+      class="btn btn-quiet account"
       aria-haspopup="menu"
       aria-expanded={open}
       title={t('account.menu')}
@@ -61,7 +61,6 @@
     >
       <Avatar account={active} size={32} />
       <span class="acct-name">{label}</span>
-      {#if connected}<span class="dot glow"></span>{/if}
       <span class="chev" class:up={open}><Icon name="chevron-down" size={14} /></span>
     </button>
     {#if open}
@@ -122,14 +121,14 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    border-radius: 999px;
+    border-radius: var(--r-small);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
-    color: #0b0d22;
-    background: var(--lilac);
+    color: var(--blue);
+    background: color-mix(in srgb, var(--blue) 18%, transparent);
     vertical-align: 1px;
   }
   .bar {
@@ -139,6 +138,16 @@
     justify-content: space-between;
     gap: 16px;
     padding: 20px 40px;
+  }
+  /* Onglets centrés, quelle que soit la largeur du nom du compte. */
+  @media (min-width: 900px) {
+    .bar {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+    }
+    .accounts {
+      justify-self: end;
+    }
   }
   .brand {
     display: flex;
@@ -154,32 +163,31 @@
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
   }
   .name {
-    font-size: 26px;
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
     line-height: 1;
   }
   .nav {
     display: flex;
-    gap: 2px;
-    padding: 5px;
-    border-radius: 999px;
+    gap: 4px;
   }
   .link {
     height: 36px;
     padding: 0 16px;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--muted);
-    font-size: 14px;
+    font-size: 15px;
     cursor: pointer;
   }
   .link:hover {
     color: var(--ink);
   }
   .link[aria-current='page'] {
-    background: rgba(255, 255, 255, 0.11);
+    background: var(--selected);
     color: var(--ink);
-    font-weight: 500;
   }
   .accounts {
     position: relative;
@@ -187,8 +195,9 @@
   .account {
     padding-left: 6px;
     padding-right: 12px;
-    font-size: 13px;
+    font-size: 14px;
     max-width: 280px;
+    color: var(--ink);
   }
   .acct-name {
     overflow: hidden;
@@ -210,10 +219,10 @@
     z-index: 30;
     width: 280px;
     padding: 6px;
-    border-radius: 18px;
-    background: rgba(14, 17, 42, 0.97);
+    border-radius: 14px;
+    background: rgba(14, 19, 42, 0.98);
     box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
-    animation: igfadein 0.15s ease-out;
+    animation: igopen 0.12s ease-out;
   }
   .item {
     width: 100%;
@@ -222,22 +231,22 @@
     gap: 10px;
     padding: 8px 10px;
     border: 0;
-    border-radius: 12px;
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--ink);
-    font-size: 13px;
+    font-size: 14px;
     text-align: left;
     cursor: pointer;
   }
   .item:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--hover);
   }
   .item:disabled {
     opacity: 0.45;
     cursor: default;
   }
   .item[aria-checked='true'] {
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--hover);
   }
   .who {
     flex: 1;
@@ -253,7 +262,7 @@
     white-space: nowrap;
   }
   .sub {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--faint);
   }
   .tick {
@@ -263,7 +272,7 @@
   .sep {
     height: 1px;
     margin: 6px 4px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--line);
   }
   .action {
     color: var(--muted);
@@ -272,11 +281,5 @@
     width: 30px;
     display: inline-flex;
     justify-content: center;
-  }
-  .glow {
-    width: 6px;
-    height: 6px;
-    background: var(--accent);
-    box-shadow: 0 0 8px var(--accent);
   }
 </style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Sky from './lib/Sky.svelte';
   import TopBar from './lib/TopBar.svelte';
   import Icon from './lib/Icon.svelte';
@@ -28,6 +28,13 @@
     start();
     const timer = setInterval(refreshOnNewDay, 60_000);
     return () => clearInterval(timer);
+  });
+
+  // Chaque écran s'ouvre en haut de page, même si le précédent était défilé.
+  let content = $state<HTMLElement>();
+  $effect.pre(() => {
+    void app.screen;
+    tick().then(() => content?.scrollTo(0, 0));
   });
 
   const withNav = $derived(['home', 'giveaways', 'history', 'settings'].includes(app.screen));
@@ -62,7 +69,7 @@
     <TopBar />
     {#if app.update}
       <div class="update glass">
-        <Icon name="sparkle" size={16} />
+        <Icon name="download" size={18} />
         {#if installing}
           <span aria-live="polite">
             {percent < 100 ? t('update.downloading', { version: app.update.latest ?? '', percent }) : t('update.restarting')}
@@ -75,7 +82,7 @@
               {t('update.notes')}
             </button>
             <button type="button" class="btn btn-sm btn-primary" onclick={installUpdate}>
-              <Icon name="download" size={14} />{t('update.install')}
+              {t('update.install')}
             </button>
           {:else if app.update.manager === 'scoop'}
             <span class="faint small">{t('update.scoop')} <code>scoop update giveaway-ig</code></span>
@@ -92,13 +99,13 @@
     {/if}
   {/if}
 
-  <main class="content">
+  <main class="content" bind:this={content}>
     {#if app.screen === 'loading'}
       <div class="loading">
         {#if bootFailed}
           <button type="button" class="btn btn-lg" onclick={start}><Icon name="refresh" size={16} />{t('common.retry')}</button>
         {:else}
-          <span class="serif">{t('common.loading')}</span>
+          <span>{t('common.loading')}</span>
         {/if}
       </div>
     {:else if app.screen === 'onboarding'}
@@ -140,13 +147,15 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* Place de la barre de défilement toujours gardée : rien ne se décale d'un onglet à l'autre. */
+    scrollbar-gutter: stable both-edges;
   }
   .loading {
     height: 100%;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 32px;
+    font-size: 22px;
     color: var(--muted);
   }
   .update {
@@ -155,28 +164,17 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    border-radius: 999px;
+    border-radius: 14px;
     color: var(--accent);
-    font-size: 14px;
+    font-size: 15px;
   }
   .update > span:not(.meter) {
     flex: 1;
     color: var(--ink);
   }
-  .meter {
+  .update .meter {
     flex: 0 0 180px;
-    height: 6px;
     margin-right: 12px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    overflow: hidden;
-  }
-  .meter span {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--accent);
-    transition: width 0.2s ease;
   }
   .toast {
     position: fixed;
@@ -189,9 +187,9 @@
     align-items: center;
     gap: 12px;
     padding: 10px 10px 10px 20px;
-    border-radius: 18px;
-    background: rgba(17, 21, 46, 0.92);
-    font-size: 14px;
+    border-radius: 14px;
+    background: rgba(16, 22, 46, 0.95);
+    font-size: 15px;
   }
   .toast.error {
     border-color: color-mix(in srgb, var(--coral) 45%, transparent);

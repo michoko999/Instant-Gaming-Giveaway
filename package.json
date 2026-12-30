@@ -13,9 +13,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@fontsource/instrument-serif": "^5.3.1",
-    "@fontsource/inter": "^5.3.2",
-    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/tasa-orbiter": "^6.0.0",
     "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {

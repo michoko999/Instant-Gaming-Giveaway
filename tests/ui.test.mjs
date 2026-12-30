@@ -62,10 +62,29 @@ const goto = (page, index) => page.locator('nav button').nth(index).click();
 const toast = async (page) => (await page.locator('.toast span').innerText({ timeout: 4000 })).trim();
 const calls = (page, command) => page.evaluate((c) => window.__ui.calls.filter(([name]) => name === c).map(([, args]) => args), command);
 
+/** Passe la souris sur toute la galaxie ; donne ce que dit chaque étoile. */
+const galaxy = (page) =>
+  page.evaluate(async () => {
+    // La galaxie prend sa taille à la première image dessinée.
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const map = document.querySelector('.galaxy');
+    const { left, top, width, height } = map.getBoundingClientRect();
+    const seen = {};
+    for (let y = 0; y < height; y += 6) {
+      for (let x = 0; x < width; x += 6) {
+        map.dispatchEvent(new PointerEvent('pointermove', { clientX: left + x, clientY: top + y, bubbles: true }));
+        await Promise.resolve();
+        const text = map.querySelector('.tip')?.textContent;
+        if (text) seen[text.split(/\s:/)[0]] = text.split(': ')[1];
+      }
+    }
+    return seen;
+  });
+
 /** Éléments qui dépassent de la fenêtre, ou page qui défile de côté. */
 const overflow = () => {
   const found = [];
-  for (const element of document.querySelectorAll('button, h1, h2, p, input, select, .chip, dd, dt, label, .mono')) {
+  for (const element of document.querySelectorAll('button, h1, h2, p, input, select, .chip, .tag, dd, dt, label, .code')) {
     const { left, right, width } = element.getBoundingClientRect();
     if (width && (right > innerWidth + 1 || left < -1)) found.push(`${element.tagName} « ${(element.innerText || element.id).slice(0, 30)} »`);
   }
@@ -118,6 +137,97 @@ describe('comportement', { concurrency: 6 }, () => {
     await page.waitForSelector('nav button');
   });
 
+  // Un parent à moitié transparent (fondu d'entrée…) empêche le navigateur de flouter le ciel derrière
+  // les panneaux : ils paraissent transparents, puis le flou arrive d'un coup.
+  behaviour('les panneaux sont flous dès l’ouverture d’un onglet', {}, async (page) => {
+    for (const index of [1, 2, 3, 0]) {
+      const seen = await page.evaluate((i) => {
+        document.querySelectorAll('nav button')[i].click();
+        return new Promise((resolve) => requestAnimationFrame(() => {
+          const panels = [...document.querySelectorAll('.content .glass')];
+          const wrong = [];
+          for (const panel of panels) {
+            if (getComputedStyle(panel).backdropFilter === 'none') wrong.push(`${panel.className} : pas de flou`);
+            for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+              const { opacity, filter, backdropFilter, maskImage, clipPath, mixBlendMode } = getComputedStyle(parent);
+              const animated = parent.getAnimations().flatMap((a) => a.effect.getKeyframes()).some((k) => 'opacity' in k || 'filter' in k);
+              const plain = [filter, backdropFilter, maskImage, clipPath].every((v) => v === 'none') && mixBlendMode === 'normal';
+              if (opacity !== '1' || animated || !plain) wrong.push(`${panel.className} dans ${parent.className}`);
+            }
+          }
+          resolve({ panels: panels.length, wrong });
+        }));
+      }, index);
+      assert.ok(seen.panels > 0, `onglet ${index} sans panneau`);
+      assert.deepEqual(seen.wrong, [], `onglet ${index}`);
+    }
+  });
+
+  behaviour('un onglet s’ouvre en haut de page, même si le précédent était défilé', {}, async (page) => {
+    await goto(page, 3);
+    await page.evaluate(() => document.querySelector('.content').scrollTo(0, 500));
+    assert.equal(await page.evaluate(() => document.querySelector('.content').scrollTop), 500);
+    await goto(page, 2);
+    await page.locator('.log .item').first().waitFor();
+    assert.equal(await page.evaluate(() => document.querySelector('.content').scrollTop), 0);
+  });
+
+  behaviour('les listes sont déjà là quand on revient sur leur onglet', {}, async (page) => {
+    await goto(page, 1);
+    await page.locator('.list .item').first().waitFor();
+    await goto(page, 0);
+    await page.evaluate(() => window.__ui.hold('list_giveaways'));
+    await goto(page, 1);
+    assert.ok((await page.locator('.list .item').count()) > 0);
+  });
+
+  behaviour('changer de compte ne montre pas la liste de l’autre compte', {}, async (page) => {
+    await goto(page, 2);
+    await page.locator('.log .item').first().waitFor();
+    await goto(page, 0);
+    await page.evaluate(() => {
+      for (const account of window.__ui.overview.accounts) account.active = !account.active;
+      window.__ui.hold('get_history');
+    });
+    await page.locator('.account').click();
+    await page.locator('.menu .item[aria-checked="false"]').click();
+    await page.waitForTimeout(200);
+    await goto(page, 2);
+    assert.equal(await page.locator('.log .item').count(), 0);
+  });
+
+  behaviour('galaxie : une étoile par concours actif, dorée seulement s’il est fait ce mois-ci', { prepare: () => {
+    const at = (days) => new Date(Date.now() - days * 864e5).toISOString();
+    const one = (code, status, lastOutcome, lastParticipation, ignored = false) => ({
+      code, status, lastOutcome, lastParticipation, ignored, checkedAt: at(0), sources: [], addedAt: at(90),
+    });
+    window.__ui.replies.list_giveaways = () => [
+      one('FAIT', 'active', 'participated', at(0)), one('DEJA', 'active', 'already', at(0)), one('ANCIEN', 'active', 'participated', at(40)),
+      one('JAMAIS', 'active', null, null), one('RATE', 'active', 'error', at(0)), one('FINI', 'ended', 'participated', at(0)),
+      one('IGNORE', 'active', null, null, true),
+    ];
+  } }, async (page) => {
+    await page.locator('.legend').waitFor();
+    assert.deepEqual(await galaxy(page), { FAIT: 'fait ce mois-ci', DEJA: 'fait ce mois-ci', ANCIEN: 'à faire', JAMAIS: 'à faire', RATE: 'à faire' });
+  });
+
+  behaviour('galaxie : pendant une session, chaque étoile suit le résultat de son concours', { prepare: () => {
+    const now = new Date().toISOString();
+    window.__ui.replies.list_giveaways = () => ['UN', 'DEUX', 'TROIS', 'QUATRE'].map((code) => ({
+      code, status: 'active', lastOutcome: null, lastParticipation: null, ignored: false, checkedAt: now, sources: [], addedAt: now,
+    }));
+  } }, async (page) => {
+    await page.locator('.legend').waitFor();
+    await page.evaluate((progress) => {
+      window.__ui.emit('session-progress', { ...progress, current: 'TROIS' });
+      for (const [code, outcome] of [['UN', 'participated'], ['DEUX', 'captcha']]) {
+        window.__ui.emit('session-log', { code, outcome, at: new Date().toISOString(), message: null, mode: 'auto' });
+      }
+    }, PROGRESS);
+    await page.locator('.journal li').nth(1).waitFor();
+    assert.deepEqual(await galaxy(page), { UN: 'fait ce mois-ci', DEUX: 'à vérifier', TROIS: 'participation en cours', QUATRE: 'à faire' });
+  });
+
   behaviour('deux réglages changés coup sur coup sont gardés tous les deux', {}, async (page) => {
     await goto(page, 3);
     await page.waitForSelector('input.switch');
@@ -159,7 +269,7 @@ describe('comportement', { concurrency: 6 }, () => {
   } }, async (page) => {
     await goto(page, 3);
     await page.getByRole('button', { name: 'Vérifier', exact: false }).first().click();
-    assert.match(await toast(page), /même compte Instant Gaming que « Autre »/);
+    assert.match(await toast(page), /même compte Instant Gaming que «\sAutre\s»/);
   });
 
   behaviour('« → » gardée enfoncée ne passe qu’un seul concours', {}, async (page) => {

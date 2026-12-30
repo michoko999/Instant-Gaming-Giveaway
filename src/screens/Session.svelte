@@ -1,9 +1,22 @@
 <script lang="ts">
   import Avatar from '../lib/Avatar.svelte';
+  import Galaxy from '../lib/Galaxy.svelte';
   import Icon from '../lib/Icon.svelte';
-  import Ring from '../lib/Ring.svelte';
   import { api, type Outcome, type SessionAction } from '../lib/api';
-  import { accountName, activeAccount, app, clockTime, controlSession as control, duration, endMulti, fail, nextAccountNow, shortMessage, t } from '../lib/state.svelte';
+  import {
+    accountName,
+    activeAccount,
+    app,
+    clockTime,
+    controlSession as control,
+    duration,
+    endMulti,
+    fail,
+    monthStars,
+    nextAccountNow,
+    shortMessage,
+    t,
+  } from '../lib/state.svelte';
 
   const s = $derived(app.session);
   const manual = $derived(s?.mode === 'manual');
@@ -47,7 +60,7 @@
   };
   const tone: Record<Outcome, string> = {
     participated: 'var(--accent)',
-    already: 'var(--lilac)',
+    already: 'var(--blue)',
     opened: 'var(--accent)',
     captcha: 'var(--coral)',
     login: 'var(--coral)',
@@ -55,17 +68,22 @@
     skipped: 'var(--faint)',
     error: 'var(--coral)',
   };
+
+  const sent = $derived((s?.participated ?? 0) + (manual ? (s?.opened ?? 0) : 0));
+
+  // Chaque étoile s'allume dès que son concours est fait.
+  const stars = $derived(monthStars());
 </script>
 
 <svelte:window onkeydown={keys} />
 
 {#if run && run.waiting !== null}
-  <div class="screen page interlude">
+  <div class="page interlude">
     <section class="pause-card glass" aria-live="polite">
-      <span class="eyebrow">{t('multi.step', { n: run.index + 1, total: run.ids.length })}</span>
-      <h1 class="serif">
+      <span class="muted">{t('multi.step', { n: run.index + 1, total: run.ids.length })}</span>
+      <h1>
         {t('multi.doneA', { name: accountName(accountOf(lastResult?.id)) })}
-        <em>{t('multi.doneB', { n: lastResult?.summary.participated ?? 0 })}</em>
+        {t('multi.doneB', { n: lastResult?.summary.participated ?? 0 })}
       </h1>
       <div class="next">
         <Avatar account={nextAccount} size={44} />
@@ -78,11 +96,11 @@
     </section>
   </div>
 {:else if s}
-  <div class="screen page">
+  <div class="page">
     <header class="top">
       <div class="title">
         <img src="/panda.png" alt="" class="logo" />
-        <span class="serif name">{manual ? t('session.titleManual') : t('session.titleAuto')}</span>
+        <span class="name">{manual ? t('session.titleManual') : t('session.titleAuto')}</span>
         <span class="state" class:warn={needsLogin} class:still={paused}>
           <span class="dot" class:pulse={!paused && !needsLogin}></span>
           {needsLogin ? t('session.login') : paused ? t('session.paused') : t('session.running')}
@@ -93,7 +111,7 @@
         {#if (app.overview?.accounts.length ?? 0) > 1}
           <span class="for">
             <Avatar account={activeAccount()} size={22} />{accountName(activeAccount())}
-            {#if run}<span class="faint">· {t('multi.step', { n: run.index + 1, total: run.ids.length })}</span>{/if}
+            {#if run}<span class="faint">{t('multi.step', { n: run.index + 1, total: run.ids.length })}</span>{/if}
           </span>
         {/if}
       </div>
@@ -118,70 +136,59 @@
 
     <div class="body">
       <section class="progress" aria-label={t('session.current')}>
-        <Ring
-          size={380}
-          marker
-          label={`${s.index} / ${s.total}`}
-          segments={[
-            { value: s.index, color: 'var(--accent)' },
-            { value: Math.max(0, s.total - s.index), color: 'transparent' },
-          ]}
-        >
-          <span class="serif big">{s.index}</span>
-          <span class="eyebrow">{t('ring.of', { n: s.total })}</span>
-        </Ring>
+        <div class="map">
+          <Galaxy {stars} label={`${s.index} / ${s.total}`} />
+        </div>
 
         <div class="current">
-          <span class="eyebrow">{manual ? t('session.currentManual') : t('session.current')}</span>
-          <span class="mono code">
+          <span class="muted">{manual ? t('session.currentManual') : t('session.current')}</span>
+          <h1 class="code">
             {s.current ?? t('session.starting')}
             {#if s.current && !paused}
               <span class="dots" aria-hidden="true"><span class="pulse"></span><span class="pulse d2"></span><span class="pulse d3"></span></span>
             {/if}
-          </span>
-          {#if manual && s.countdown !== null}
-            <span class="muted">{t('session.countdown', { n: s.countdown })}</span>
-          {:else}
-            <span class="muted">{t('session.remaining', { duration: duration(s.remainingSecs) })}</span>
-          {/if}
-          <div class="row">
-            {#if manual}
-              <button type="button" class="btn btn-primary" onclick={() => control('next')}><Icon name="next" size={16} />{t('session.next')}</button>
+          </h1>
+          <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax={s.total} aria-valuenow={s.index} aria-label={t('session.current')}>
+            <span style="width:{s.total > 0 ? (s.index / s.total) * 100 : 0}%"></span>
+          </div>
+          <div class="between">
+            <span><strong>{s.index}</strong> {t('ring.of', { n: s.total })}</span>
+            {#if manual && s.countdown !== null}
+              <span class="muted">{t('session.countdown', { n: s.countdown })}</span>
+            {:else}
+              <span class="muted">{t('session.remaining', { duration: duration(s.remainingSecs) })}</span>
             {/if}
-            <button type="button" class="btn btn-sm btn-quiet" onclick={() => control('skip')}><Icon name="skip" size={14} />{t('session.skip')}</button>
+          </div>
+          <div class="between">
+            <ul class="tally">
+              <li class="tag">{t('session.participated', { n: sent })}</li>
+              <li class="tag tag-todo">{t('session.already', { n: s.already })}</li>
+              {#if s.pending > 0}<li class="tag tag-coral">{s.pending} {t('session.pending')}</li>{/if}
+            </ul>
+            <div class="row">
+              <button type="button" class="btn btn-sm btn-quiet" onclick={() => control('skip')}><Icon name="skip" size={14} />{t('session.skip')}</button>
+              {#if manual}
+                <button type="button" class="btn btn-primary" onclick={() => control('next')}><Icon name="next" size={16} />{t('session.next')}</button>
+              {/if}
+            </div>
           </div>
         </div>
-
-        <dl class="stats">
-          <div class="glass">
-            <dd class="serif" style="color:var(--accent)">{s.participated + (manual ? s.opened : 0)}</dd>
-            <dt>{t('session.participated')}</dt>
-          </div>
-          <div class="glass">
-            <dd class="serif" style="color:var(--lilac)">{s.already}</dd>
-            <dt>{t('session.already')}</dt>
-          </div>
-          <div class="glass">
-            <dd class="serif" style="color:var(--coral)">{s.pending}</dd>
-            <dt>{t('session.pending')}</dt>
-          </div>
-        </dl>
       </section>
 
       <section class="journal glass" aria-labelledby="journal-title">
         <div class="between">
-          <h2 id="journal-title" class="serif">{t('session.journal')}</h2>
+          <h2 id="journal-title">{t('session.journal')}</h2>
           <button type="button" class="btn btn-sm" onclick={showPage}><Icon name="eye" size={16} />{t('session.showPage')}</button>
         </div>
         <ol>
           {#each app.logs as entry (entry.at + entry.code)}
             <li>
-              <span class="mono time">{clockTime(entry.at)}</span>
+              <span class="time">{clockTime(entry.at)}</span>
               <span class="ico" style="color:{tone[entry.outcome]}"><Icon name={icon[entry.outcome]} /></span>
               <span class="what">
-                <span class="mono">{entry.code}</span>
+                <span class="code">{entry.code}</span>
                 <span class="small" style="color:{entry.outcome === 'captcha' || entry.outcome === 'error' ? 'var(--coral)' : 'var(--muted)'}">
-                  {t(`outcome.${entry.outcome}`)}{entry.message ? ` · ${shortMessage(entry.message)}` : ''}
+                  {t(`outcome.${entry.outcome}`)}{entry.message ? ` (${shortMessage(entry.message)})` : ''}
                 </span>
               </span>
             </li>
@@ -206,20 +213,14 @@
   .pause-card {
     max-width: 560px;
     padding: 36px 40px;
-    border-radius: 28px;
+    border-radius: 20px;
     display: flex;
     flex-direction: column;
     gap: 16px;
-    animation: igfadein 0.3s ease-out;
   }
   .pause-card h1 {
-    margin: 0;
-    font-size: 42px;
-    line-height: 1.05;
-    font-weight: 400;
-  }
-  .pause-card em {
-    color: var(--accent);
+    font-size: 34px;
+    line-height: 1.1;
   }
   .next {
     display: flex;
@@ -233,13 +234,13 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--muted);
   }
   .page {
     max-width: 1320px;
     margin: 0 auto;
-    padding: 20px 40px 36px;
+    padding: 20px 30px 36px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -265,7 +266,9 @@
     object-fit: cover;
   }
   .name {
-    font-size: 26px;
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
     line-height: 1;
   }
   .state {
@@ -274,13 +277,11 @@
     gap: 8px;
     height: 28px;
     padding: 0 12px;
-    border-radius: 999px;
+    border-radius: var(--r-small);
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 14px;
+    font-weight: 500;
   }
   .state .dot {
     width: 7px;
@@ -292,7 +293,7 @@
     color: var(--coral);
   }
   .state.still {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--groove);
     color: var(--muted);
   }
   .row {
@@ -305,7 +306,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: 14px;
     color: var(--muted);
   }
   .banner {
@@ -315,7 +316,7 @@
     gap: 12px;
     padding: 12px 14px 12px 20px;
     border-color: color-mix(in srgb, var(--coral) 35%, transparent);
-    background: color-mix(in srgb, var(--coral) 8%, transparent);
+    background: color-mix(in srgb, var(--coral) 10%, rgba(12, 15, 38, 0.6));
     color: var(--coral);
   }
   .banner span {
@@ -327,34 +328,46 @@
     flex: 1;
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 36px;
+    align-items: stretch;
+    gap: 24px 48px;
   }
   .progress {
-    flex: 1 1 420px;
+    flex: 1 1 460px;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 18px;
+    gap: 8px;
   }
-  .big {
-    font-size: 116px;
-    line-height: 0.85;
+  .map {
+    flex: 1;
+    min-height: clamp(170px, 34vh, 300px);
+    margin: 0 -20px;
   }
   .current {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    text-align: center;
+    gap: 10px;
   }
-  .code {
-    display: inline-flex;
+  .current .code {
+    display: flex;
     align-items: center;
-    gap: 12px;
-    font-size: 28px;
-    font-weight: 500;
-    letter-spacing: 0.08em;
+    gap: 14px;
+    margin-bottom: 4px;
+    font-size: 40px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -0.005em;
+    overflow-wrap: anywhere;
+  }
+  strong {
+    font-weight: 600;
+  }
+  .tally {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 20px;
   }
   .dots {
     display: inline-flex;
@@ -372,51 +385,28 @@
   .dots .d3 {
     animation-delay: 0.4s;
   }
-  .stats {
-    margin: 0;
-    width: 100%;
-    max-width: 440px;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .stats div {
-    display: flex;
-    flex-direction: column-reverse;
-    align-items: center;
-    padding: 12px 8px;
-    border-radius: 18px;
-  }
-  .stats dd {
-    margin: 0;
-    font-size: 34px;
-    line-height: 1.1;
-  }
-  .stats dt {
-    font-size: 12px;
-    color: var(--muted);
-  }
   .journal {
     flex: 1 1 440px;
     align-self: stretch;
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 22px 24px;
-    border-radius: 28px;
+    padding: 20px 24px;
     min-height: 420px;
-    max-height: 640px;
+    max-height: calc(100vh - 130px);
   }
   .between {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    gap: 12px;
+    gap: 6px 12px;
   }
   h2 {
     margin: 0;
-    font-size: 30px;
-    line-height: 1;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
   }
   ol {
     list-style: none;
@@ -425,16 +415,18 @@
     flex: 1;
     overflow-y: auto;
   }
-  li {
+  ol li {
     display: flex;
     align-items: center;
     gap: 14px;
     min-height: 56px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    border-bottom: 1px solid var(--line);
   }
   .time {
-    width: 64px;
-    font-size: 12px;
+    min-width: 64px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     color: var(--faint);
   }
   .ico {
@@ -448,10 +440,6 @@
     flex-direction: column;
     line-height: 1.35;
     min-width: 0;
-  }
-  .what .mono {
-    font-size: 14px;
-    letter-spacing: 0.04em;
   }
   .small {
     font-size: 13px;

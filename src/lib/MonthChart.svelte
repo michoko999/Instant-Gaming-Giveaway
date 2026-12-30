@@ -84,8 +84,7 @@
 
 <style>
   .chart {
-    padding: 18px 20px 14px;
-    border-radius: 24px;
+    padding: 16px 20px 14px;
   }
   .top {
     display: flex;
@@ -112,7 +111,7 @@
     left: 0;
     right: 0;
     height: 1px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--line);
   }
   .tick.base {
     background: var(--line-strong);
@@ -121,7 +120,7 @@
     position: absolute;
     right: calc(100% + 10px);
     top: -7px;
-    font-size: 11px;
+    font-size: 12px;
     line-height: 14px;
     color: var(--faint);
     font-variant-numeric: tabular-nums;
@@ -147,9 +146,9 @@
   }
   .bar {
     width: min(24px, 56%);
-    border-radius: 4px 4px 0 0;
+    border-radius: 3px 3px 0 0;
     background: var(--accent);
-    opacity: 0.6;
+    opacity: 0.5;
     transition: opacity 0.15s ease;
   }
   .col.current .bar,
@@ -160,7 +159,8 @@
     position: absolute;
     left: 50%;
     transform: translate(-50%, -6px);
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 600;
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
@@ -173,8 +173,8 @@
     flex-direction: column;
     gap: 2px;
     padding: 8px 12px;
-    border-radius: 12px;
-    background: rgba(12, 15, 38, 0.96);
+    border-radius: var(--r-control);
+    background: rgba(16, 22, 46, 0.98);
     border: 1px solid var(--line-strong);
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
     white-space: nowrap;
@@ -198,7 +198,7 @@
     height: 26px;
     padding-top: 8px;
     text-align: center;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--faint);
     white-space: nowrap;
   }
@@ -219,7 +219,7 @@
   }
   td {
     padding: 8px 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid var(--line);
     text-transform: capitalize;
   }
   .num {
