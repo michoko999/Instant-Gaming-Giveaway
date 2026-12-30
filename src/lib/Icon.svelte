@@ -1,7 +1,6 @@
 <script lang="ts">
   // Icônes au trait (SVG en ligne, aucune ressource externe).
   type Name =
-    | 'sparkle'
     | 'play'
     | 'pause'
     | 'stop'
@@ -36,7 +35,6 @@
   let { name, size = 18 }: { name: Name; size?: number } = $props();
 
   const paths: Record<Name, string> = {
-    sparkle: '',
     play: '',
     pause: '',
     stop: '',
@@ -71,9 +69,7 @@
 </script>
 
 <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" class="icon">
-  {#if name === 'sparkle'}
-    <path fill="currentColor" d="M12 2C12.6 8 16 11.4 22 12C16 12.6 12.6 16 12 22C11.4 16 8 12.6 2 12C8 11.4 11.4 8 12 2Z" />
-  {:else if name === 'play'}
+  {#if name === 'play'}
     <path fill="currentColor" d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z" />
   {:else if name === 'pause'}
     <rect fill="currentColor" x="6" y="4.5" width="4" height="15" rx="1" />

@@ -2,17 +2,21 @@
   import { onMount, tick } from 'svelte';
   import Icon from '../lib/Icon.svelte';
   import { api, type Giveaway } from '../lib/api';
-  import { activeAccount, app, fail, refresh, since, stopCheck, t, toast, updateLists } from '../lib/state.svelte';
+  import { activeAccount, app, doneThisMonth, fail, knownGiveaways, loadGiveaways, refresh, since, stopCheck, t, toast, updateLists } from '../lib/state.svelte';
 
   type Filter = 'all' | 'active' | 'ended' | 'unknown' | 'ignored';
-  let items = $state<Giveaway[]>([]);
+  // Liste déjà connue : l'écran s'ouvre rempli, puis se met à jour.
+  const items = $derived(knownGiveaways() ?? []);
+  let failed = $state(false);
+  const loaded = $derived(failed || knownGiveaways() !== null);
   let filter = $state<Filter>('active');
   let query = $state('');
 
   async function load() {
     try {
-      items = await api.giveaways();
+      await loadGiveaways();
     } catch (e) {
+      failed = true;
       fail(e);
     }
   }
@@ -135,13 +139,15 @@
     }
   }
 
-  const chip = { active: 'chip-active', ended: 'chip-ended', unknown: 'chip-unknown' } as const;
+  // Mêmes couleurs que la galaxie : or quand c'est fait ce mois-ci, bleu quand c'est à faire.
+  const tag = (g: Giveaway) =>
+    g.status === 'ended' ? 'tag-ended' : g.status === 'unknown' ? 'tag-coral' : doneThisMonth(g) ? '' : 'tag-todo';
   const statusKey = { active: 'status.active', ended: 'status.ended', unknown: 'status.unknown' } as const;
 </script>
 
-<div class="screen page">
+<div class="page">
   <header class="head">
-    <h1 class="serif">{t('gw.title')}</h1>
+    <h1>{t('gw.title')}</h1>
     <div class="row">
       <button type="button" class="btn btn-sm" onclick={() => updateLists('unknown')} disabled={busy}>
         <span class:spin={app.syncing} class="flex"><Icon name="download" size={16} /></span>{t('gw.sync')}
@@ -165,7 +171,7 @@
       <label class="label" for="paste-box">{t('gw.paste')}</label>
       <textarea
         id="paste-box"
-        class="field box mono"
+        class="field box"
         rows="6"
         spellcheck="false"
         placeholder={t('gw.pastePlaceholder')}
@@ -193,22 +199,24 @@
     </label>
     <div class="seg">
       {#each filters as f (f.id)}
-        <button type="button" aria-pressed={filter === f.id} onclick={() => (filter = f.id)}>{t(f.key)} · {count(f.id)}</button>
+        <button type="button" aria-pressed={filter === f.id} onclick={() => (filter = f.id)}>{t(f.key)}<span class="n">{count(f.id)}</span></button>
       {/each}
     </div>
   </div>
 
-  <section class="list glass">
+  <section class="list glass" class:waiting={!loaded}>
     {#each filtered as g (g.code)}
       <div class="item" class:dim={g.ignored}>
-        <span class="mono code">{g.code}</span>
-        <span class="chip {chip[g.status]}">{t(statusKey[g.status])}</span>
-        {#if isNew(g)}<span class="chip fresh">{t('gw.new')}</span>{/if}
+        <span class="who">
+          <span class="code">{g.code}</span>
+          {#if isNew(g)}<span class="chip">{t('gw.new')}</span>{/if}
+        </span>
+        <span class="tag {tag(g)}">{t(statusKey[g.status])}</span>
         <span class="muted small when">
           {g.lastParticipation ? t('gw.lastParticipation', { when: since(g.lastParticipation) }) : t('gw.neverParticipated')}
         </span>
         <div class="actions">
-          <button type="button" class="btn btn-sm" onclick={() => api.openGiveaway(g.code).catch(fail)}>
+          <button type="button" class="btn btn-sm btn-quiet open" onclick={() => api.openGiveaway(g.code).catch(fail)}>
             <Icon name="external" size={14} />{t('gw.open')}
           </button>
           <button type="button" class="btn btn-sm btn-quiet" onclick={() => toggleIgnore(g)}>
@@ -217,22 +225,17 @@
         </div>
       </div>
     {:else}
-      <p class="faint empty">{t('gw.empty')}</p>
+      {#if loaded}<p class="faint empty">{t('gw.empty')}</p>{/if}
     {/each}
   </section>
   <p class="faint small">{t('gw.count', { n: filtered.length })}</p>
 </div>
 
 <style>
-  .fresh {
-    color: #0b0d22;
-    background: var(--lilac);
-    font-weight: 600;
-  }
   .page {
     max-width: 1100px;
     margin: 0 auto;
-    padding: 8px 40px 40px;
+    padding: 8px 30px 40px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -240,14 +243,9 @@
   .head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
-  }
-  h1 {
-    margin: 0;
-    font-size: 56px;
-    line-height: 1;
   }
   .row {
     display: flex;
@@ -258,18 +256,17 @@
     display: inline-flex;
   }
   .paste {
-    animation: igfadein 0.25s ease-out;
+    animation: igopen 0.2s ease-out;
     display: flex;
     flex-direction: column;
     gap: 10px;
     padding: 18px 20px;
-    border-radius: 24px;
   }
   .box {
     height: auto;
     min-height: 120px;
     padding: 12px 14px;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.6;
     resize: vertical;
   }
@@ -302,7 +299,15 @@
   .search input {
     width: 100%;
     padding-left: 40px;
-    border-radius: 999px;
+  }
+  .n {
+    margin-left: 7px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    color: var(--faint);
+  }
+  [aria-pressed='true'] .n {
+    color: var(--muted);
   }
   .sr {
     position: absolute;
@@ -313,40 +318,50 @@
     white-space: nowrap;
   }
   .list {
-    padding: 6px 20px;
-    border-radius: 24px;
+    overflow: hidden;
+  }
+  .list.waiting {
+    visibility: hidden;
   }
   .item {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(96px, 0.6fr) minmax(0, 1fr) auto;
     align-items: center;
-    gap: 14px;
-    min-height: 58px;
-    padding: 6px 0;
+    gap: 16px;
+    min-height: 52px;
+    padding: 4px 12px 4px 20px;
   }
   .item + .item {
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    border-top: 1px solid var(--line);
   }
-  .item.dim {
+  .item:hover {
+    background: var(--hover);
+  }
+  .item:hover .open,
+  .open:focus-visible {
+    color: var(--ink);
+  }
+  .item.dim > :not(.actions) {
     opacity: 0.55;
   }
-  .code {
-    width: 200px;
-    font-size: 14px;
-    letter-spacing: 0.04em;
+  .who {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .who .code {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .when {
-    flex: 1;
-    min-width: 140px;
+  .who .chip {
+    flex: none;
   }
   .actions {
     display: flex;
-    gap: 4px;
   }
   .small {
-    font-size: 13px;
+    font-size: 14px;
   }
   .empty {
     padding: 28px 0;

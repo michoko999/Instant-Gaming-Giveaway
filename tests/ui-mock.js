@@ -43,7 +43,8 @@
       list_giveaways: () => giveaways,
       get_history: () => history,
       list_backups: () => backups,
-      save_settings: ({ settings }) => (ui.overview.settings = settings),
+      // Comme Tauri, qui envoie du JSON à Rust.
+      save_settings: ({ settings }) => (ui.overview.settings = JSON.parse(JSON.stringify(settings))),
       start_session: () => 5,
       session_control: () => { throw 'no-session'; },
     },

@@ -48,7 +48,7 @@
     object-fit: cover;
   }
   .initial {
-    font-family: var(--serif, 'Instrument Serif', serif);
+    font-weight: 600;
     line-height: 1;
   }
 </style>

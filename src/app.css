@@ -2,19 +2,26 @@
   --accent: #ffd27a;
   --on-accent: #1a1300;
   --bg: #070a1c;
-  --ink: #f3f1ff;
-  --muted: #a9a6cc;
-  --faint: #8c89b5;
-  --line: rgba(255, 255, 255, 0.09);
-  --line-strong: rgba(255, 255, 255, 0.14);
-  --glass: rgba(255, 255, 255, 0.045);
-  --glass-strong: rgba(255, 255, 255, 0.08);
-  --lilac: #b9a8ff;
-  --coral: #ffb199;
-  --ended: #5a5d9e;
-  --serif: 'Instrument Serif', Georgia, serif;
-  --sans: Inter, 'Segoe UI', system-ui, sans-serif;
-  --mono: 'JetBrains Mono', Consolas, monospace;
+  --ink: #f2f4ff;
+  --muted: #abb2cf;
+  --faint: #8990b2;
+  /* Couleurs d'étoiles : l'or (accent) pour ce qui est fait, puis bleue, orangée, éteinte. */
+  --blue: #a9c4ff;
+  --coral: #ffab8a;
+  --ended: #59628c;
+  --line: rgba(180, 200, 255, 0.11);
+  --line-strong: rgba(180, 200, 255, 0.2);
+  --hover: rgba(180, 200, 255, 0.08);
+  --selected: rgba(180, 200, 255, 0.14);
+  --groove: rgba(180, 200, 255, 0.16);
+  /* Boutons et champs : assez opaques pour que les étoiles ne traversent pas le texte. */
+  --control: rgba(25, 32, 58, 0.92);
+  --control-hover: rgba(38, 47, 80, 0.95);
+  --well: rgba(9, 13, 32, 0.92);
+  --r-panel: 16px;
+  --r-control: 10px;
+  --r-small: 6px;
+  --sans: 'TASA Orbiter', 'Segoe UI', system-ui, sans-serif;
   color-scheme: dark;
 }
 
@@ -31,6 +38,7 @@ body {
   font-family: var(--sans);
   font-size: 15px;
   line-height: 1.5;
+  letter-spacing: 0.002em;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
@@ -41,7 +49,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -74,16 +83,26 @@ a {
   background: transparent;
 }
 
-.serif {
-  font-family: var(--serif);
-  font-weight: 400;
+h1 {
+  margin: 0;
+  font-weight: 600;
+  font-size: 36px;
+  line-height: 1.15;
+  letter-spacing: -0.022em;
 }
-.serif em,
-em.accent {
-  color: var(--accent);
+
+/* Titre des écrans qui montrent la galaxie. */
+.title-xl {
+  font-size: clamp(44px, 5.2vw, 68px);
+  line-height: 1.02;
+  letter-spacing: -0.034em;
+  text-wrap: balance;
 }
-.mono {
-  font-family: var(--mono);
+
+/* Code d'un concours : un nom propre, en capitales. */
+.code {
+  font-weight: 500;
+  letter-spacing: 0.025em;
 }
 .muted {
   color: var(--muted);
@@ -92,29 +111,31 @@ em.accent {
   color: var(--faint);
 }
 
-.eyebrow {
-  font-family: var(--mono);
-  font-size: 12px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--faint);
-}
-
 .label {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--faint);
+  color: var(--muted);
   margin: 0;
 }
 
+/* Verre dépoli. Ne jamais animer l'opacité (ou un filtre) d'un élément qui en contient : pendant
+   l'animation, le navigateur ne floute plus le ciel et le panneau paraît transparent. */
 .glass {
   border: 1px solid var(--line);
-  background: var(--glass);
-  backdrop-filter: blur(16px);
+  background: linear-gradient(rgba(180, 200, 255, 0.07), rgba(180, 200, 255, 0.035)), rgba(10, 14, 32, 0.5);
+  backdrop-filter: blur(22px) saturate(1.2);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  border-radius: 22px;
+  border-radius: var(--r-panel);
+}
+
+/* Panneau à compartiments : un seul bloc de verre, séparé par des filets. */
+.cells {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+.cells > * + * {
+  border-left: 1px solid var(--line);
 }
 
 /* Boutons */
@@ -125,18 +146,18 @@ em.accent {
   gap: 10px;
   height: 44px;
   padding: 0 18px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid var(--line-strong);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--control);
   color: var(--ink);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s, border-color 0.15s, transform 0.1s, opacity 0.15s;
+  transition: background 0.15s;
 }
 .btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.09);
+  background: var(--control-hover);
 }
 .btn:active:not(:disabled) {
   transform: translateY(1px);
@@ -150,7 +171,7 @@ em.accent {
   background: var(--accent);
   color: var(--on-accent);
   font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 14px 40px -12px color-mix(in srgb, var(--accent) 70%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.35);
 }
 .btn-primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 88%, white);
@@ -162,7 +183,7 @@ em.accent {
 }
 .btn-quiet:hover:not(:disabled) {
   color: var(--ink);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--hover);
 }
 .btn-coral {
   border: 0;
@@ -171,8 +192,9 @@ em.accent {
   font-weight: 600;
 }
 .btn-lg {
-  height: 58px;
-  padding: 0 30px;
+  height: 54px;
+  padding: 0 26px;
+  border-radius: 12px;
   font-size: 16px;
 }
 .btn-sm {
@@ -187,11 +209,11 @@ em.accent {
 
 /* Champs */
 .field {
-  height: 42px;
+  height: 40px;
   padding: 0 14px;
-  border-radius: 12px;
+  border-radius: var(--r-control);
   border: 1px solid var(--line-strong);
-  background: rgba(7, 10, 28, 0.6);
+  background-color: var(--well);
   color: var(--ink);
   min-width: 0;
 }
@@ -199,10 +221,16 @@ em.accent {
   color: var(--faint);
 }
 select.field {
-  padding-right: 32px;
+  appearance: none;
+  padding-right: 38px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23abb2cf' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px;
+  cursor: pointer;
 }
 select.field option {
-  background: #11152e;
+  background: #10152b;
 }
 
 /* Interrupteur basé sur une vraie case à cocher */
@@ -213,7 +241,7 @@ select.field option {
   height: 26px;
   margin: 0;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--groove);
   position: relative;
   cursor: pointer;
   transition: background 0.15s;
@@ -237,64 +265,93 @@ select.field option {
   background: var(--on-accent);
 }
 
-input[type='range'] {
-  accent-color: var(--accent);
-  width: 100%;
-  height: 24px;
-}
-
 /* Contrôle segmenté */
 .seg {
   display: inline-grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
   gap: 2px;
-  padding: 4px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.04);
+  padding: 3px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--line-strong);
+  background: var(--well);
 }
 .seg button {
-  height: 34px;
+  height: 32px;
   padding: 0 14px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
+  white-space: nowrap;
   cursor: pointer;
 }
+.seg button:hover:not(:disabled) {
+  color: var(--ink);
+}
 .seg button[aria-pressed='true'] {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--control-hover);
   color: var(--ink);
   font-weight: 600;
 }
 
+/* Barre d'avancement. */
+.meter {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--groove);
+  overflow: hidden;
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+/* Étiquette courte, seulement pour ce qui doit ressortir (« Nouveau », compte actif). */
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-small);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  color: var(--blue);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }
-.chip-active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
+
+/* État d'une ligne : un point de couleur et un mot. */
+.tag {
+  --tone: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  white-space: nowrap;
 }
-.chip-ended {
-  background: rgba(255, 255, 255, 0.06);
+.tag::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.tag-ended {
+  --tone: var(--ended);
   color: var(--muted);
 }
-.chip-unknown {
-  background: color-mix(in srgb, var(--lilac) 16%, transparent);
-  color: var(--lilac);
+.tag-todo {
+  --tone: var(--blue);
 }
-.chip-coral {
-  background: color-mix(in srgb, var(--coral) 16%, transparent);
+.tag-coral {
+  --tone: var(--coral);
   color: var(--coral);
 }
 
@@ -303,6 +360,60 @@ input[type='range'] {
   height: 8px;
   border-radius: 50%;
   flex: none;
+}
+
+/* Écrans avec la galaxie : ce qui dépasse sur le côté est coupé, sans barre de défilement. */
+.page:has(> .stage) {
+  overflow-x: clip;
+}
+
+/* Texte à gauche, galaxie à droite : elle déborde vers le bord de la fenêtre, sans cadre. */
+.stage {
+  position: relative;
+  flex: 1;
+  display: grid;
+  align-items: center;
+  min-height: 420px;
+}
+.stage > .text {
+  position: relative;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+}
+/* Le ciel s'assombrit derrière le texte : les étoiles ne gênent plus la lecture. */
+.stage > .text::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -60px -90px;
+  background: radial-gradient(closest-side, rgba(7, 10, 28, 0.86) 55%, rgba(7, 10, 28, 0));
+  pointer-events: none;
+}
+.stage > .map {
+  position: absolute;
+  top: 50%;
+  right: -46px;
+  width: min(66%, 940px);
+  height: min(100% + 80px, 640px);
+  transform: translateY(-50%);
+}
+@media (max-width: 980px) {
+  .stage > .map {
+    right: -34%;
+    width: 100%;
+    opacity: 0.5;
+    pointer-events: none;
+    mask-image: linear-gradient(90deg, #000 45%, transparent 73%);
+  }
+}
+/* Petite fenêtre : l'ombre s'arrête avant le haut de la page, qui la couperait net. */
+@media (max-width: 980px), (max-height: 760px) {
+  .stage > .text::before {
+    inset: -20px -90px;
+  }
 }
 
 @keyframes igpulse {
@@ -327,24 +438,17 @@ input[type='range'] {
   animation: igspin 1s linear infinite;
 }
 
-@keyframes igfadein {
+/* Ouverture d'un petit panneau (menu, bandeau). Sur le panneau lui-même, jamais sur un parent. */
+@keyframes igopen {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(-4px);
   }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.screen {
-  animation: igfadein 0.35s ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .pulse,
-  .spin,
-  .screen {
+  .spin {
     animation: none;
   }
 }

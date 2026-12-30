@@ -1,6 +1,7 @@
 <script lang="ts">
   import Avatar from '../lib/Avatar.svelte';
   import Icon from '../lib/Icon.svelte';
+  import Slider from '../lib/Slider.svelte';
   import { api, REPO_URL, type BackupInfo, type Lang, type Source } from '../lib/api';
   import {
     ACCENTS,
@@ -114,9 +115,9 @@
 </script>
 
 {#if s && o}
-  <div class="screen page">
+  <div class="page">
     <header class="head">
-      <h1 class="serif">{t('set.title')}</h1>
+      <h1>{t('set.title')}</h1>
       <span class="faint small">{t('set.saved')}</span>
     </header>
 
@@ -173,16 +174,8 @@
               <span class="faint small">{s.safeMode ? `${t('set.delayHint')} ${t('set.delaySafe')}` : t('set.delayHint')}</span>
             </span>
             <div class="range">
-              <input
-                id="set-delay"
-                type="range"
-                {min}
-                max="15"
-                step="1"
-                bind:value={seconds}
-                onchange={() => saveSettings({ secondsPerGiveaway: Number(seconds) })}
-              />
-              <span class="serif val">{seconds} s</span>
+              <Slider id="set-delay" {min} max={15} bind:value={seconds} onchange={() => saveSettings({ secondsPerGiveaway: Number(seconds) })} />
+              <span class="val">{seconds} s</span>
             </div>
           </div>
           <label class="line">
@@ -196,7 +189,7 @@
           </label>
           <label class="line">
             <span class="stack">
-              <span class="row-inline"><Icon name="shield" size={16} />{t('set.safe')}</span>
+              <span>{t('set.safe')}</span>
               <span class="faint small">{t('set.safeHint')}</span>
             </span>
             <input
@@ -213,7 +206,7 @@
           </label>
           <label class="line">
             <span class="stack">
-              <span class="row-inline"><Icon name="eye" size={16} />{t('set.showIg')}</span>
+              <span>{t('set.showIg')}</span>
               <span class="faint small">{t('set.showIgHint')}</span>
             </span>
             <input type="checkbox" class="switch" checked={s.showIgWindow} onchange={() => saveSettings({ showIgWindow: !s.showIgWindow })} />
@@ -297,7 +290,7 @@
             {@const last = source.enabled ? app.sources[source.id] : undefined}
             <div class="line">
               <span class="stack min0">
-                <span class="mono src">{source.name}</span>
+                <span>{source.name}</span>
                 <span class="faint small ellipsis">{source.url}</span>
                 {#if last}
                   <span class="small" class:muted={last.ok} class:failed={!last.ok}>
@@ -334,7 +327,7 @@
           <div class="line">
             <span class="stack min0">
               <span>{dataLabel}</span>
-              <span class="mono faint small ellipsis">{o.dataDir}</span>
+              <span class="faint small ellipsis">{o.dataDir}</span>
             </span>
             <button type="button" class="btn btn-sm" onclick={() => api.openDataDir().catch(fail)}><Icon name="folder" size={14} />{t('set.openFolder')}</button>
           </div>
@@ -364,7 +357,10 @@
         <section class="card glass">
           <h2>{t('set.about')}</h2>
           <div class="line">
-            <span class="status"><Icon name="shield" size={18} /> {t('set.version', { v: o.version })} · {t('set.license')}</span>
+            <span class="stack min0">
+              <span>{t('set.version', { v: o.version })}</span>
+              <span class="faint small">{t('set.license')}</span>
+            </span>
             <button type="button" class="btn btn-sm" onclick={() => api.openExternal(REPO_URL).catch(fail)}>
               <Icon name="external" size={14} />{t('set.github')}
             </button>
@@ -387,7 +383,7 @@
   .page {
     max-width: 1180px;
     margin: 0 auto;
-    padding: 8px 40px 40px;
+    padding: 8px 30px 40px;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -398,11 +394,6 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
-  }
-  h1 {
-    margin: 0;
-    font-size: 56px;
-    line-height: 1;
   }
   .grid {
     display: grid;
@@ -421,9 +412,9 @@
   h2 {
     margin: 0;
     padding: 14px 0 8px;
-    font-family: var(--serif);
-    font-weight: 400;
-    font-size: 26px;
+    font-weight: 600;
+    font-size: 18px;
+    letter-spacing: -0.01em;
   }
   .line {
     display: flex;
@@ -433,7 +424,7 @@
     gap: 10px 16px;
     min-height: 58px;
     padding: 8px 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    border-top: 1px solid var(--line);
   }
   label.line {
     cursor: pointer;
@@ -465,9 +456,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .src {
-    font-size: 13px;
-  }
   .row {
     display: flex;
     flex-wrap: wrap;
@@ -484,7 +472,7 @@
     border-radius: 50%;
     border: 2px solid transparent;
     cursor: pointer;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+    box-shadow: 0 0 0 1px var(--line-strong);
   }
   .swatch[aria-pressed='true'] {
     border-color: var(--bg);
@@ -497,7 +485,7 @@
     min-width: 220px;
   }
   .val {
-    font-size: 22px;
+    font-weight: 500;
     width: 44px;
     text-align: right;
   }
@@ -505,9 +493,6 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-  }
-  .row-inline :global(svg) {
-    color: var(--accent);
   }
   .status {
     display: flex;
@@ -540,7 +525,7 @@
     flex-direction: column;
     gap: 8px;
     padding: 12px 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    border-top: 1px solid var(--line);
   }
   /* Le nom doit rester lisible dans toutes les langues (« Nom (facultatif) »…). */
   .grow {
@@ -550,7 +535,7 @@
     flex: 2 1 180px;
   }
   .small {
-    font-size: 12px;
+    font-size: 13px;
   }
   .foot {
     margin: 0 0 8px;

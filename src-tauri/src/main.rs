@@ -59,6 +59,8 @@ fn main() {
             app.manage(AppState::new(paths, store, data_lock));
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                // Couleur du ciel : pas d'éclair blanc avant l'affichage de l'interface.
+                .background_color(tauri::window::Color(7, 10, 28, 255))
                 .title("Giveaway IG")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(720.0, 520.0)

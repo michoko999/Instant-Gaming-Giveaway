@@ -6,8 +6,10 @@ import {
   type Account,
   type CheckProgress,
   type CheckScope,
+  type Giveaway,
   type Lang,
   type LogEntry,
+  type Outcome,
   type Overview,
   type Progress,
   type SessionAction,
@@ -18,6 +20,7 @@ import {
   type UpdateInfo,
   type Win,
 } from './api';
+import type { Star } from './galaxy';
 import { fr, type DictKey, type Dict } from './i18n/fr';
 import { en } from './i18n/en';
 import { es } from './i18n/es';
@@ -28,7 +31,23 @@ import { pl } from './i18n/pl';
 
 export type Screen = 'loading' | 'onboarding' | 'home' | 'session' | 'recap' | 'giveaways' | 'history' | 'settings';
 
-const DICTS: Record<Lang, Dict> = { fr, en, es, de, pt, it, pl };
+/** Typographie : vraies apostrophes et, en français, espaces insécables autour de la ponctuation. */
+function typeset(dict: Dict, french = false): Dict {
+  const clean = (text: string) => {
+    const curly = text.replace(/(\p{L})'(?=\p{L})/gu, '$1’');
+    return french ? curly.replace(/ (?=[:;!?»%])/g, '\u00a0').replace(/« /g, '«\u00a0') : curly;
+  };
+  return Object.fromEntries(Object.entries(dict).map(([key, text]) => [key, clean(text)])) as Dict;
+}
+const DICTS: Record<Lang, Dict> = {
+  fr: typeset(fr, true),
+  en: typeset(en),
+  es: typeset(es),
+  de: typeset(de),
+  pt: typeset(pt),
+  it: typeset(it),
+  pl: typeset(pl),
+};
 
 export const LANGUAGES: { code: Lang; label: string }[] = [
   { code: 'fr', label: 'Français' },
@@ -48,6 +67,10 @@ export const app = $state({
   overview: null as Overview | null,
   session: null as Progress | null,
   logs: [] as LogEntry[],
+  /** Résultat de chaque concours traité pendant la session (toute la session, contrairement au journal). */
+  marks: {} as Record<string, Outcome>,
+  /** Dernière liste des concours reçue, et le compte dont elle donne le suivi. */
+  giveaways: null as { account: string | undefined; items: Giveaway[] } | null,
   summary: null as SessionSummary | null,
   check: null as CheckProgress | null,
   syncing: false,
@@ -83,7 +106,7 @@ const BETWEEN_ACCOUNTS = 15;
 /** Traduit une clé, avec remplacement des {variables}. */
 export function t(key: DictKey, vars: Record<string, string | number> = {}): string {
   const dict = DICTS[app.lang] ?? fr;
-  let text = dict[key] ?? fr[key] ?? key;
+  let text = dict[key] ?? DICTS.fr[key] ?? key;
   // « singulier|pluriel » : la forme est choisie d'après {n}.
   if (text.includes('|') && typeof vars.n === 'number') {
     const forms = text.split('|');
@@ -158,6 +181,45 @@ export async function refresh() {
   document.documentElement.lang = app.lang;
   applyAccent(overview.settings.accent);
   return overview;
+}
+
+/** Concours du compte actif, ou rien tant que sa liste n'est pas arrivée. */
+export function knownGiveaways(): Giveaway[] | null {
+  return app.giveaways?.account === activeAccount()?.id ? (app.giveaways?.items ?? null) : null;
+}
+
+export async function loadGiveaways() {
+  const account = activeAccount()?.id;
+  const items = await api.giveaways();
+  if (account === activeAccount()?.id) app.giveaways = { account, items };
+}
+
+const COUNTED: (Outcome | null | undefined)[] = ['participated', 'opened', 'already'];
+
+/** Fait ce mois-ci : mêmes règles que côté Rust, plus les résultats de la session en cours. */
+export function doneThisMonth(g: Giveaway): boolean {
+  if (COUNTED.includes(app.marks[g.code])) return true;
+  const at = new Date(g.lastParticipation ?? 0);
+  const now = new Date();
+  return COUNTED.includes(g.lastOutcome) && at.getMonth() === now.getMonth() && at.getFullYear() === now.getFullYear();
+}
+
+/** Une étoile par concours actif, allumée quand il est fait. */
+export function monthStars(): Star[] {
+  return (knownGiveaways() ?? [])
+    .filter((g) => g.status === 'active' && !g.ignored)
+    .map((g) => {
+      const mark = app.marks[g.code];
+      const alert = mark === 'captcha' || mark === 'login' || mark === 'error';
+      const current = app.session?.current === g.code && !mark;
+      return { code: g.code, state: current ? 'now' : alert ? 'alert' : doneThisMonth(g) ? 'done' : 'todo' };
+    });
+}
+
+/** Ce que dit une étoile quand on la survole. */
+export function starTip(star: Star): string {
+  const state = { todo: 'galaxy.tipTodo', done: 'galaxy.tipDone', alert: 'session.pending', now: 'session.current' } as const;
+  return `${star.code} : ${t(state[star.state]).toLocaleLowerCase(app.lang)}`;
 }
 
 /** Mode prudent : temps minimum entre deux concours (même valeur que côté Rust). */
@@ -237,6 +299,7 @@ export async function startSession(mode: SessionMode, codes?: string[]): Promise
   const before = finishedSessions;
   try {
     app.logs = [];
+    app.marks = {};
     app.summary = null;
     app.session = null;
     const total = await api.startSession(mode, codes);
@@ -291,6 +354,7 @@ export async function setupListeners() {
   });
   await events.sessionLog((entry) => {
     app.logs = [entry, ...app.logs].slice(0, 200);
+    app.marks[entry.code] = entry.outcome;
   });
   await events.saveFailed(() => fail('save-failed'));
   await events.sessionFinished(async (summary) => {
