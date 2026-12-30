@@ -14,7 +14,7 @@ use crate::automation::{self, ScriptMode, Visibility};
 use crate::backup::{self, BackupInfo};
 use crate::checker::{self, giveaway_url, CheckEnd};
 use crate::model::*;
-use crate::session::{self, Control};
+use crate::session::{self, Control, Progress};
 use crate::sources::{self, SourceResult};
 use crate::state::{AppState, Setup};
 use crate::store::csv_field;
@@ -38,7 +38,11 @@ pub struct Overview {
     portable: bool,
     setup: Setup,
     session_running: bool,
+    /// Progression de la session en cours (interface rechargée pendant une session).
+    session: Option<Progress>,
     busy: bool,
+    /// Fichiers de données abîmés trouvés au démarrage (une copie a été gardée).
+    damaged_files: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -73,6 +77,10 @@ pub struct CheckReport {
     blocked: bool,
     /// Le site ne répond plus : la vérification s'est arrêtée avant la fin.
     offline: bool,
+    /// Arrêtée par l'utilisateur avant la fin.
+    cancelled: bool,
+    /// Le site répond, mais aucune page n'a pu être lue : sa présentation a sans doute changé.
+    changed: bool,
 }
 
 #[derive(Serialize)]
@@ -120,7 +128,9 @@ pub fn get_overview(state: State<'_, AppState>) -> CmdResult<Overview> {
         portable: state.paths.portable,
         setup: state.paths.setup,
         session_running: state.session_running(),
+        session: state.progress.lock().map_err(lock_err)?.clone(),
         busy: state.busy.load(Ordering::SeqCst),
+        damaged_files: store.damaged.clone(),
     })
 }
 
@@ -220,6 +230,13 @@ const RECHECK_ENDED_DAYS: i64 = 7;
 /// (une session repère de toute façon un concours qui vient de se terminer).
 const RECHECK_ACTIVE_HOURS: i64 = 12;
 
+/// Arrête la vérification de la liste en cours. Ce qui a déjà été lu est gardé.
+#[tauri::command]
+pub fn cancel_check(state: State<'_, AppState>) {
+    // Sans effet si aucune vérification n'est en cours : la suivante n'est pas annulée.
+    state.cancel_check.notify_waiters();
+}
+
 /// `scope` : "unknown" (jamais vérifiés), "full" (tous, terminés compris) ou "all"
 /// (inconnus, ouverts pas vérifiés depuis 12 h, terminés pas revérifiés depuis une semaine).
 #[tauri::command]
@@ -258,8 +275,10 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         status: Status::Unknown,
     };
     let mut new_wins: Vec<Win> = Vec::new();
-    let end = checker::check_all(&state.client, &lang, codes, |code, page| {
+    let mut answers = 0;
+    let check = checker::check_all(&state.client, &lang, codes, |code, page| {
         let status = page.status;
+        answers += usize::from(!page.unreachable);
         progress.done += 1;
         match status {
             Status::Active => progress.active += 1,
@@ -283,15 +302,20 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
             }
         }
         let _ = app.emit("check-progress", progress.clone());
-    })
-    .await;
+    });
+    // Arrêtée par l'utilisateur : les pages en cours de lecture sont abandonnées.
+    let end = tokio::select! {
+        end = check => end,
+        () = state.cancel_check.notified() => CheckEnd::Cancelled,
+    };
     if !new_wins.is_empty() {
         let _ = app.emit("wins-found", &new_wins);
     }
     let mut store = state.store.lock().map_err(lock_err)?;
     // Vérifier seulement les nouveaux ne compte pas : sinon, en ouvrant l'application souvent,
     // les concours déjà connus ne seraient jamais revérifiés.
-    if scope != "unknown" && end != CheckEnd::Offline {
+    // Une vérification arrêtée ne compte pas non plus : la prochaine reprendra le reste.
+    if scope != "unknown" && !matches!(end, CheckEnd::Offline | CheckEnd::Cancelled) {
         store.meta.last_check = Some(Utc::now());
     }
     store.save_giveaways().map_err(|e| e.to_string())?;
@@ -303,6 +327,9 @@ pub async fn check_giveaways(app: AppHandle, scope: String) -> CmdResult<CheckRe
         unknown: progress.unknown,
         blocked: end == CheckEnd::Blocked,
         offline: end == CheckEnd::Offline,
+        cancelled: end == CheckEnd::Cancelled,
+        // Les concours jamais vus peuvent tous être faux : on ne conclut que sur les autres.
+        changed: scope != "unknown" && answers >= 5 && progress.active + progress.ended == 0,
     })
 }
 
@@ -431,10 +458,7 @@ pub async fn start_session(
     codes: Option<Vec<String>>,
 ) -> CmdResult<usize> {
     let state = app.state::<AppState>();
-    if state.probing.load(Ordering::SeqCst) {
-        return Err("probing".into());
-    }
-    let (mode, queue, limited) = {
+    let (mode, queue, limited, account) = {
         let store = state.store.lock().map_err(lock_err)?;
         let mode = mode.unwrap_or(store.settings.mode);
         let mut queue: Vec<String> = match codes {
@@ -451,9 +475,9 @@ pub async fn start_session(
             queue.truncate(limit);
             limited = limit;
         }
-        (mode, queue, limited)
+        (mode, queue, limited, store.active_account())
     };
-    session::start(&app, mode, queue, limited)
+    session::start(&app, mode, queue, limited, account)
 }
 
 #[tauri::command]
@@ -515,13 +539,15 @@ struct ProbeGuard<'a>(&'a AppState);
 
 impl<'a> ProbeGuard<'a> {
     fn acquire(state: &'a AppState) -> CmdResult<Self> {
-        if state.session_running() {
-            return Err("session-running".into());
-        }
         if state.probing.swap(true, Ordering::SeqCst) {
             return Err("probing".into());
         }
-        Ok(ProbeGuard(state))
+        // Le garde existe déjà : il libère l'indicateur si une session est en cours.
+        let guard = ProbeGuard(state);
+        if state.session_running() {
+            return Err("session-running".into());
+        }
+        Ok(guard)
     }
 }
 
@@ -601,8 +627,8 @@ async fn save_identity(state: &AppState, account: &str, identity: automation::Id
         if identity.name.is_some() {
             a.name = identity.name;
         }
-        if identity.profile.is_some() {
-            a.profile = identity.profile;
+        if let Some(profile) = identity.profile {
+            a.signed_in_as(profile, Utc::now());
         }
         if avatar_file.is_some() {
             a.avatar_file = avatar_file;
@@ -658,8 +684,14 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
             for _ in 0..60 {
                 match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
                     Ok(Some(report)) if report.token == token => {
-                        outcome = Ok((report.kind == "connected")
-                            .then(|| automation::Identity::parse(report.message.as_deref())));
+                        outcome = match report.kind.as_str() {
+                            "connected" => {
+                                Ok(Some(automation::Identity::parse(report.message.as_deref())))
+                            }
+                            "login" => Ok(None),
+                            // Site injoignable ou en maintenance : on ne sait pas.
+                            _ => Err("no-response".to_string()),
+                        };
                         break;
                     }
                     Ok(Some(_)) => {}
@@ -682,7 +714,8 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
     match result {
         Ok(Some(identity)) => {
             save_identity(&state, &account, identity).await;
-            automation::close_ig(&app);
+            // Attendre la fermeture : son signal arrêterait une session lancée juste après.
+            automation::close_ig_and_wait(&app).await;
             Ok(true)
         }
         Ok(None) => {
@@ -694,7 +727,7 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
                 let _ = store.save_accounts();
             }
             if silent {
-                automation::close_ig(&app);
+                automation::close_ig_and_wait(&app).await;
             } else if let Some(window) = automation::ig_window(&app) {
                 automation::reveal(&window);
             }
@@ -702,7 +735,7 @@ pub async fn verify_login(app: AppHandle, silent: Option<bool>) -> CmdResult<boo
         }
         Err(e) => {
             if silent {
-                automation::close_ig(&app);
+                automation::close_ig_and_wait(&app).await;
             }
             Err(e)
         }
@@ -805,6 +838,7 @@ pub async fn remove_account(app: AppHandle, id: String) -> CmdResult<()> {
     store.accounts.sanitize();
     store.save_accounts().map_err(|e| e.to_string())?;
     store.save_giveaways().map_err(|e| e.to_string())?;
+    store.save_meta().map_err(|e| e.to_string())?;
     store.save_history().map_err(|e| e.to_string())
 }
 
@@ -844,7 +878,6 @@ pub fn open_external(app: AppHandle, url: String) -> CmdResult<()> {
         "github.com",
         "www.instant-gaming.com",
         "instant-gaming.com",
-        "signpath.org",
         "www.microsoft.com",
     ];
     if parsed.scheme() != "https" || !allowed.contains(&host.as_str()) {
@@ -902,10 +935,9 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         }
     })
     .await?;
-    // Une session a pu être lancée pendant le téléchargement : on ne la coupe pas.
-    if state.session_running() {
-        return Err("update-busy".into());
-    }
+    // Le téléchargement peut durer plusieurs minutes : une session a pu commencer entre-temps, et
+    // remplacer l'application la couperait net. Ce garde empêche aussi d'en démarrer une.
+    let _guard = ProbeGuard::acquire(&state).map_err(|_| "update-busy".to_string())?;
     if kind == update::Kind::WindowsSetup {
         // Version installée : le nouvel installateur fait la mise à jour puis relance l'appli.
         let setup = update::stage_setup(&state.paths.data, &bytes)?;
@@ -980,9 +1012,9 @@ pub fn list_backups(state: State<'_, AppState>) -> Vec<BackupInfo> {
 #[tauri::command]
 pub fn restore_backup(app: AppHandle, id: String) -> CmdResult<()> {
     let state = app.state::<AppState>();
-    if state.session_running() || state.busy.load(Ordering::SeqCst) {
-        return Err("restore-busy".into());
-    }
+    // Ni session, ni vérification, ni synchronisation, et aucune ne peut démarrer entre-temps.
+    let _busy = BusyGuard::acquire(&state).map_err(|_| "restore-busy".to_string())?;
+    let _guard = ProbeGuard::acquire(&state).map_err(|_| "restore-busy".to_string())?;
     // Le verrou reste pris jusqu'au redémarrage : plus rien n'écrit les fichiers entre-temps.
     let _store = state.store.lock().map_err(lock_err)?;
     backup::restore(&state.paths.data, &id, env!("CARGO_PKG_VERSION"))?;
@@ -1056,7 +1088,7 @@ pub fn problem_report(state: State<'_, AppState>) -> CmdResult<String> {
                 h.at.format("%Y-%m-%d %H:%M"),
                 h.outcome,
                 h.code,
-                h.message.as_deref().unwrap_or("")
+                short(h.message.as_deref().unwrap_or(""), 120)
             )
             .trim_end()
             .to_string()
@@ -1067,6 +1099,14 @@ pub fn problem_report(state: State<'_, AppState>) -> CmdResult<String> {
         lines.extend(errors);
     }
     Ok(lines.join("\n"))
+}
+
+/// Le rapport part dans l'adresse d'un formulaire GitHub, dont la longueur est limitée.
+fn short(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
 }
 
 /// Nom du système, sans rien d'identifiant.

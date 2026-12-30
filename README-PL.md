@@ -258,6 +258,7 @@ npx tauri build --no-bundle       # plik wykonywalny: src-tauri/target/release/g
 ```bash
 npm run check                                        # typy TypeScript / Svelte
 npm test                                             # tłumaczenia
+npm run build && npm run test:browser                # skrypt strony i interfejs (Google Chrome)
 cargo test --manifest-path src-tauri/Cargo.toml      # testy rdzenia w Ruście
 ```
 

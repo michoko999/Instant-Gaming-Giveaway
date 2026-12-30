@@ -7,6 +7,7 @@ use futures::stream::{self, StreamExt};
 use reqwest::Client;
 
 use crate::model::Status;
+use crate::sources::read_text;
 
 /// Textes affichés par Instant Gaming selon la langue de la page :
 /// (langue, concours terminé, concours ouvert).
@@ -181,7 +182,7 @@ pub struct PageCheck {
     /// Le site demande de ralentir (trop de requêtes, page de vérification anti-robot) :
     /// la vérification s'arrête là.
     pub blocked: bool,
-    /// Aucune réponse (réseau coupé, site en panne).
+    /// Aucune réponse, ou une erreur du serveur (réseau coupé, site en panne).
     pub unreachable: bool,
 }
 
@@ -203,6 +204,8 @@ pub enum CheckEnd {
     Blocked,
     /// Plusieurs pages d'affilée sont restées sans réponse.
     Offline,
+    /// L'utilisateur l'a arrêtée.
+    Cancelled,
 }
 
 /// Page « trop de requêtes » ou défi anti-robot (Cloudflare) à la place de la page demandée.
@@ -232,10 +235,9 @@ fn retry_after(response: &reqwest::Response) -> Option<u64> {
         .filter(|secs| *secs <= MAX_RETRY_AFTER_SECS)
 }
 
-pub async fn check_one(client: &Client, lang: &str, code: &str) -> PageCheck {
-    let url = giveaway_url(lang, code);
+async fn check_one(client: &Client, url: &str) -> PageCheck {
     for attempt in 0..2 {
-        match client.get(&url).send().await {
+        match client.get(url).send().await {
             Ok(response) => {
                 let status = response.status().as_u16();
                 if status == 429 {
@@ -253,11 +255,15 @@ pub async fn check_one(client: &Client, lang: &str, code: &str) -> PageCheck {
                         }
                     }
                 }
-                return match response.text().await {
+                return match read_text(response).await {
                     Ok(body) if is_blocked(status, &body) => PageCheck {
                         blocked: true,
                         ..PageCheck::default()
                     },
+                    // 404 et 410 : concours retiré. Toute autre erreur ne dit rien du concours.
+                    Ok(_) if status >= 400 && !matches!(status, 404 | 410) => {
+                        PageCheck::unreachable()
+                    }
                     Ok(body) => PageCheck {
                         status: classify(status, &body),
                         winners: parse_winners(&body),
@@ -275,26 +281,38 @@ pub async fn check_one(client: &Client, lang: &str, code: &str) -> PageCheck {
 
 /// Vérifie une liste de codes, à un rythme modéré ; `on_result` est appelé après chaque page.
 /// S'arrête dès que le site demande de ralentir, ou quand la connexion semble coupée.
-pub async fn check_all<F>(
+pub async fn check_all<F>(client: &Client, lang: &str, codes: Vec<String>, on_result: F) -> CheckEnd
+where
+    F: FnMut(&str, PageCheck),
+{
+    let pages = codes
+        .into_iter()
+        .map(|code| (giveaway_url(lang, &code), code))
+        .collect();
+    check_pages(client, pages, SPACING, on_result).await
+}
+
+/// Vérifie des pages, données par (adresse, code).
+async fn check_pages<F>(
     client: &Client,
-    lang: &str,
-    codes: Vec<String>,
+    pages: Vec<(String, String)>,
+    spacing: Duration,
     mut on_result: F,
 ) -> CheckEnd
 where
     F: FnMut(&str, PageCheck),
 {
     let blocked = AtomicBool::new(false);
-    let mut ticker = tokio::time::interval(SPACING);
+    let mut ticker = tokio::time::interval(spacing);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let pace = tokio::sync::Mutex::new(ticker);
     let (blocked_ref, pace_ref) = (&blocked, &pace);
-    let mut results = stream::iter(codes.into_iter().map(|code| async move {
+    let mut results = stream::iter(pages.into_iter().map(|(url, code)| async move {
         pace_ref.lock().await.tick().await;
         if blocked_ref.load(Ordering::SeqCst) {
             return (code, None);
         }
-        let page = check_one(client, lang, &code).await;
+        let page = check_one(client, &url).await;
         if page.blocked {
             blocked_ref.store(true, Ordering::SeqCst);
         }
@@ -332,6 +350,11 @@ mod tests {
             "<title>Just a moment...</title><script>window._cf_chl_opt={}</script>"
         ));
         assert!(is_blocked(503, "<div id=\"cf-chl-widget\"></div>"));
+        // Titre réel de la page de refus du site (décembre 2026).
+        assert!(is_blocked(
+            403,
+            "<title>Attention Required! | Cloudflare</title>"
+        ));
         // Une page normale du site charge aussi un script Cloudflare : ce n'est pas un blocage.
         assert!(!is_blocked(
             200,
@@ -410,5 +433,118 @@ mod tests {
             giveaway_url("pl", "PIVI"),
             "https://www.instant-gaming.com/pl/giveaway/PIVI"
         );
+    }
+
+    /// Petit serveur HTTP local ; `reply(n)` donne la réponse à la n-ième demande (vide : le
+    /// serveur ne répond pas).
+    fn serve(reply: fn(usize) -> &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut silent = Vec::new();
+            for (n, mut socket) in listener.incoming().flatten().enumerate() {
+                let _ = socket.read(&mut [0; 2048]);
+                match reply(n + 1) {
+                    "" => silent.push(socket),
+                    text => {
+                        let _ = socket.write_all(text.as_bytes());
+                    }
+                }
+            }
+        });
+        base
+    }
+
+    fn run(base: &str, pages: usize) -> (CheckEnd, Vec<PageCheck>) {
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let pages = (0..pages)
+            .map(|i| (format!("{base}/{i}"), format!("C{i}")))
+            .collect();
+        let mut results = Vec::new();
+        let end = tauri::async_runtime::block_on(check_pages(
+            &client,
+            pages,
+            Duration::from_millis(1),
+            |_, page| results.push(page),
+        ));
+        (end, results)
+    }
+
+    const OPEN: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nWin the game of your choice";
+
+    #[test]
+    fn a_site_in_trouble_stops_the_check_early() {
+        // Il ne répond pas, ou il répond une erreur à chaque page.
+        let failures: [fn(usize) -> &'static str; 3] = [
+            |_| "",
+            |_| "HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\nWin the game of your choice",
+            |_| "HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\nnon",
+        ];
+        for reply in failures {
+            let (end, results) = run(&serve(reply), 250);
+            assert_eq!(end, CheckEnd::Offline);
+            assert_eq!(results.len(), MAX_UNREACHABLE);
+            assert!(results
+                .iter()
+                .all(|p| p.status == Status::Unknown && p.unreachable));
+        }
+    }
+
+    #[test]
+    fn a_few_failures_do_not_stop_the_check() {
+        // Une page sur deux en erreur : pas de panne générale.
+        let (end, results) = run(
+            &serve(|n| {
+                if n % 2 == 0 {
+                    "HTTP/1.1 500 Oops\r\nconnection: close\r\n\r\n"
+                } else {
+                    OPEN
+                }
+            }),
+            40,
+        );
+        assert_eq!(end, CheckEnd::Done);
+        assert_eq!(results.len(), 40);
+        assert_eq!(results.iter().filter(|p| p.unreachable).count(), 20);
+    }
+
+    #[test]
+    fn a_removed_giveaway_is_ended() {
+        let (end, results) = run(
+            &serve(|_| "HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n"),
+            12,
+        );
+        assert_eq!(end, CheckEnd::Done);
+        assert!(results
+            .iter()
+            .all(|p| p.status == Status::Ended && !p.unreachable));
+    }
+
+    #[test]
+    fn a_request_to_slow_down_is_respected() {
+        let start = std::time::Instant::now();
+        let (end, results) = run(
+            &serve(|n| {
+                if n <= 2 {
+                    "HTTP/1.1 429 Slow\r\nretry-after: 1\r\nconnection: close\r\n\r\n"
+                } else {
+                    OPEN
+                }
+            }),
+            6,
+        );
+        assert!(end == CheckEnd::Done && results.iter().all(|p| p.status == Status::Active));
+        assert!(start.elapsed() >= Duration::from_secs(2));
+        // Une attente trop longue arrête la vérification, sans bloquer l'interface.
+        let (end, results) = run(
+            &serve(|_| "HTTP/1.1 429 Slow\r\nretry-after: 3600\r\nconnection: close\r\n\r\n"),
+            50,
+        );
+        assert!(end == CheckEnd::Blocked && results.is_empty());
     }
 }

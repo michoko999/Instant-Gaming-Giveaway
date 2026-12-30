@@ -2,7 +2,7 @@
   import Icon from '../lib/Icon.svelte';
   import Ring from '../lib/Ring.svelte';
   import { api, type SessionMode } from '../lib/api';
-  import { activeAccount, app, duration, fail, minDelay, saveSettings, t, updateLists, SAFE_MIN_DELAY } from '../lib/state.svelte';
+  import { activeAccount, app, duration, fail, minDelay, saveSettings, stopCheck, t, updateLists, SAFE_MIN_DELAY } from '../lib/state.svelte';
 
   type Step = 'connect' | 'waiting' | 'check' | 'ready';
   let step = $state<Step>('connect');
@@ -152,6 +152,7 @@
         <li><span class="dot" style="background:var(--ended)"></span>{t('legend.ended', { n: c.ended })}</li>
         <li><span class="dot" style="background:var(--lilac)"></span>{t('legend.unknown', { n: c.unknown })}</li>
       </ul>
+      <button type="button" class="btn btn-quiet" onclick={stopCheck}>{t('check.stop')}</button>
     {/if}
   {:else}
     <div class="head">

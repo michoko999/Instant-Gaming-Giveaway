@@ -4,6 +4,7 @@ name: Release
 # - « Run workflow » dans l'onglet Actions (branche main) : compile Windows et Linux, crée le tag vX.Y.Z
 #   à partir de la version de package.json et publie la release (case « brouillon » pour la relire avant) ;
 # - pousser un tag v2.x.y : crée un brouillon de release (à relire, et plus tard à signer).
+# Scoop et winget suivent dès que la release est publiée, même si c'est un brouillon publié à la main.
 on:
   push:
     tags: ['v2.*']
@@ -16,6 +17,7 @@ on:
 
 # Lecture seule par défaut : seules les étapes qui publient peuvent écrire (pas la compilation,
 # qui exécute du code venu des dépendances).
+# Actions d'autres auteurs : version exacte (empreinte du commit). Dependabot propose les suivantes.
 permissions:
   contents: read
 
@@ -77,7 +79,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - run: npm ci
 
@@ -113,7 +117,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Dépendances système (Tauri et AppImage)
         timeout-minutes: 10
@@ -173,7 +179,7 @@ jobs:
             out/GiveawayIG.exe
             out/GiveawayIG-x86_64.AppImage
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -221,53 +227,17 @@ jobs:
 
             Projet open source, non affilié à Instant Gaming · *Open source project, not affiliated with Instant Gaming.*
 
-      # Bucket Scoop : `bucket/giveaway-ig.json` est mis à jour sur main après chaque publication,
-      # pour que `scoop update giveaway-ig` propose la nouvelle version.
-      - uses: actions/checkout@v7
-        if: github.event_name == 'workflow_dispatch' && !inputs.draft
-        with:
-          ref: main
-          path: repo
-
-      - name: Manifeste Scoop
-        if: github.event_name == 'workflow_dispatch' && !inputs.draft
-        continue-on-error: true
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          HASH: ${{ steps.hash.outputs.windows }}
-          REPO: ${{ github.repository }}
-        working-directory: repo
-        run: |
-          mkdir -p bucket
-          python3 - <<'PY'
-          import json, os
-          tag, repo = os.environ["TAG"], os.environ["REPO"]
-          base = f"https://github.com/{repo}/releases/download"
-          manifest = {
-              "version": tag.lstrip("v"),
-              "description": "Keeps track of Instant Gaming giveaways and helps you enter them every month (automatic or manual mode).",
-              "homepage": f"https://github.com/{repo}",
-              "license": "MIT",
-              "architecture": {"64bit": {"url": f"{base}/{tag}/GiveawayIG.exe", "hash": os.environ["HASH"]}},
-              "shortcuts": [["GiveawayIG.exe", "Giveaway IG"]],
-              "persist": "GiveawayIG-data",
-              "checkver": {"github": f"https://github.com/{repo}"},
-              "autoupdate": {
-                  "architecture": {"64bit": {"url": f"{base}/v$version/GiveawayIG.exe"}},
-                  "hash": {"url": "$baseurl/SHA256SUMS.txt"},
-              },
-          }
-          with open("bucket/giveaway-ig.json", "w", encoding="utf-8") as f:
-              json.dump(manifest, f, indent=4, ensure_ascii=False)
-              f.write("\n")
-          PY
-          cat bucket/giveaway-ig.json
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bucket/giveaway-ig.json
-          git diff --cached --quiet && exit 0
-          git commit -m "Scoop : giveaway-ig ${TAG}"
-          git push origin HEAD:main
+  # Une release publiée ici ne déclenche pas d'autre workflow (règle de GitHub) : Scoop et winget sont
+  # donc appelés directement. Pour un brouillon, ils se lancent quand tu le publies à la main.
+  scoop:
+    name: Scoop
+    needs: [prepare, publish]
+    if: github.event_name == 'workflow_dispatch' && !inputs.draft
+    permissions:
+      contents: write
+    uses: ./.github/workflows/scoop.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
 
   # Envoi sur winget (ignoré tant que le secret WINGET_TOKEN n'existe pas).
   winget:

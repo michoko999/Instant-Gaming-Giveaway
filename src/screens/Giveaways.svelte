@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import Icon from '../lib/Icon.svelte';
   import { api, type Giveaway } from '../lib/api';
-  import { activeAccount, app, fail, refresh, since, t, toast, updateLists } from '../lib/state.svelte';
+  import { activeAccount, app, fail, refresh, since, stopCheck, t, toast, updateLists } from '../lib/state.svelte';
 
   type Filter = 'all' | 'active' | 'ended' | 'unknown' | 'ignored';
   let items = $state<Giveaway[]>([]);
@@ -150,6 +150,11 @@
         <span class:spin={app.checking} class="flex"><Icon name="refresh" size={16} /></span>
         {#if app.checking && app.check}{t('home.checking', { done: app.check.done, total: app.check.total })}{:else}{t('gw.check')}{/if}
       </button>
+      {#if app.checking}
+        <button type="button" class="btn btn-sm" aria-label={t('check.stop')} onclick={stopCheck}>
+          <Icon name="stop" size={16} />{t('session.stop')}
+        </button>
+      {/if}
       <button type="button" class="btn btn-sm" aria-expanded={pasting} onclick={openPaste}><Icon name="plus" size={16} />{t('gw.paste')}</button>
       <button type="button" class="btn btn-sm" onclick={importFile} disabled={busy}><Icon name="upload" size={16} />{t('gw.import')}</button>
     </div>

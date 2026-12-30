@@ -125,7 +125,11 @@ export interface Overview {
   /** Fichier seul, installateur Windows ou Scoop. */
   setup: 'portable' | 'installed' | 'scoop';
   sessionRunning: boolean;
+  /** Progression de la session en cours (interface rechargée pendant une session). */
+  session: Progress | null;
   busy: boolean;
+  /** Fichiers de données abîmés trouvés au démarrage (une copie .bak a été gardée). */
+  damagedFiles: string[];
 }
 
 export interface Giveaway {
@@ -206,6 +210,10 @@ export interface CheckReport {
   blocked: boolean;
   /** Le site ne répond plus : vérification arrêtée avant la fin. */
   offline: boolean;
+  /** Arrêtée par l'utilisateur avant la fin. */
+  cancelled: boolean;
+  /** Le site répond, mais aucune page n'a pu être lue. */
+  changed: boolean;
 }
 
 export interface ImportReport {
@@ -230,7 +238,7 @@ export interface BackupInfo {
   /** Version qui utilisait ces données (inconnue avant la 2.2.0). */
   fromVersion: string | null;
   toVersion: string;
-  reason: 'update' | 'restore';
+  reason: 'update' | 'restore' | 'weekly';
 }
 
 export interface UpdateProgress {
@@ -247,6 +255,7 @@ export const api = {
   removeSource: (id: string) => invoke<Settings>('remove_source', { id }),
   sync: () => invoke<SyncReport>('sync_lists'),
   check: (scope: CheckScope) => invoke<CheckReport>('check_giveaways', { scope }),
+  cancelCheck: () => invoke<void>('cancel_check'),
   giveaways: () => invoke<Giveaway[]>('list_giveaways'),
   setIgnored: (code: string, ignored: boolean) => invoke<void>('set_ignored', { code, ignored }),
   importList: () => invoke<ImportReport | null>('import_list'),
@@ -282,6 +291,8 @@ export const events = {
   sessionLog: (cb: (l: LogEntry) => void): Promise<UnlistenFn> => listen<LogEntry>('session-log', (e) => cb(e.payload)),
   sessionFinished: (cb: (s: SessionSummary) => void): Promise<UnlistenFn> =>
     listen<SessionSummary>('session-finished', (e) => cb(e.payload)),
+  /** Les données n'ont pas pu être écrites sur le disque. */
+  saveFailed: (cb: () => void): Promise<UnlistenFn> => listen('save-failed', () => cb()),
   checkProgress: (cb: (c: CheckProgress) => void): Promise<UnlistenFn> =>
     listen<CheckProgress>('check-progress', (e) => cb(e.payload)),
   updateProgress: (cb: (p: UpdateProgress) => void): Promise<UnlistenFn> =>

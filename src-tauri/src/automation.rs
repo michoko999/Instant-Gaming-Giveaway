@@ -63,134 +63,10 @@ pub struct Report {
     pub message: Option<String>,
 }
 
-const SCRIPT_TEMPLATE: &str = r#"(() => {
-  const TOKEN = __TOKEN__;
-  if (window.__giveawayIg === TOKEN) return;
-  window.__giveawayIg = TOKEN;
-  const MODE = __MODE__;
-  const CODE = __CODE__;
-  const ENDED = __ENDED__;
-  let done = false;
-  const report = (kind, message) => {
-    if (done) return;
-    done = true;
-    const u = new URL('https://__HOST__/report');
-    u.searchParams.set('k', kind);
-    u.searchParams.set('c', CODE);
-    u.searchParams.set('t', TOKEN);
-    if (message) u.searchParams.set('m', String(message).slice(0, 600));
-    window.location.assign(u.toString());
-  };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const text = () => (document.body ? document.body.innerText : '');
-  const ended = () => ENDED.some((e) => text().includes(e));
-  const root = () => document.getElementById('giveaway-app');
-  const vm = () => { const el = root(); return el && el.__vue__ ? el.__vue__ : null; };
-  const loggedOut = () => {
-    // `window.user.isAuthenticated` est présent sur toutes les pages du site.
-    if (window.user && typeof window.user.isAuthenticated === 'boolean') return !window.user.isAuthenticated;
-    return typeof window.signup_url === 'string' && window.signup_url.length > 0;
-  };
-  // Pseudo et photo du compte connecté, lus dans l'en-tête du site (`.login-container .user`).
-  const identity = () => {
-    const clean = (v) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
-    const u = window.user || {};
-    const box = document.querySelector('.login-container .user') || document.querySelector('.login-container');
-    const img = box ? box.querySelector('.avatar img, img.ig-avatar, img') : null;
-    const holder = box ? box.querySelector('.avatar') : null;
-    const link = document.querySelector('.login-container a[href*="/user/"]');
-    let avatar = img ? img.getAttribute('data-src') || img.currentSrc || img.getAttribute('src') || '' : '';
-    try { avatar = avatar ? new URL(avatar, location.href).href : ''; } catch (e) { avatar = ''; }
-    if (/\/themes\//.test(avatar) || /^data:/.test(avatar)) avatar = '';
-    let profile = '';
-    const href = link ? link.getAttribute('href') || '' : '';
-    const m = href.match(/\/user\/([^/?#]+)/);
-    if (m) { try { profile = decodeURIComponent(m[1]); } catch (e) { profile = m[1]; } }
-    const name = [u.username, u.nickname, u.name, u.custom_rname,
-      img && img.getAttribute('alt'), holder && holder.getAttribute('title'),
-      link && link.getAttribute('title'), profile].map(clean).find((v) => v && v.length <= 60) || '';
-    return JSON.stringify({ name, avatar, profile });
-  };
-  const connectedReport = () => (loggedOut() ? report('login') : report('connected', identity()));
-  const participating = () => {
-    const v = vm();
-    if (v && v.isParticipating) return true;
-    return !!(window.giveaway && window.giveaway.isParticipating);
-  };
-  const captchaVisible = () => Array.from(document.querySelectorAll('iframe')).some((f) =>
-    /recaptcha\/api2\/bframe|recaptcha\/enterprise\/bframe|hcaptcha|challenges\.cloudflare/.test(f.src || '') &&
-    f.offsetWidth > 50 && f.offsetHeight > 50);
-  const findButton = () =>
-    document.querySelector('#giveaway-app .participate-actions button.validate') ||
-    Array.from(document.querySelectorAll('#giveaway-app button')).find((b) =>
-      /particip|teilnehm|partecip|weź udział|wez udzial/i.test(b.innerText || ''));
-
-  // La page du concours s'est déjà affichée dans cette fenêtre : la quitter (pour se connecter,
-  // voir un jeu…) ne veut pas dire que le concours est terminé.
-  const SEEN = 'giveaway-ig-seen';
-  const seen = () => { try { return sessionStorage.getItem(SEEN) === TOKEN; } catch (e) { return false; } };
-
-  (async () => {
-    if (!/\/giveaway\//i.test(location.pathname)) {
-      if (MODE === 'probe') connectedReport();
-      else if (MODE !== 'watch' || !seen()) report('ended', 'redirect');
-      return;
-    }
-    try { sessionStorage.setItem(SEEN, TOKEN); } catch (e) { /* stockage bloqué */ }
-    // Délais mesurés en temps réel (et non en nombre de tours) pour rester justes même si
-    // le navigateur ralentit les minuteries de la page.
-    const loadDeadline = Date.now() + 15000;
-    while (Date.now() < loadDeadline) {
-      if (ended() || (root() && (window.giveaway || findButton()))) break;
-      await sleep(250);
-    }
-    if (MODE === 'probe') { connectedReport(); return; }
-    if (ended()) { report('ended'); return; }
-    if (loggedOut()) { report('login'); return; }
-    if (participating()) { report('already'); return; }
-    if (MODE === 'watch') {
-      // Mode manuel : le bouton est amené au centre et entouré, c'est toi qui cliques.
-      let shown = false;
-      for (;;) {
-        if (!shown) {
-          const b = findButton();
-          if (b) {
-            shown = true;
-            b.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            b.style.outline = '3px solid #FFD27A';
-            b.style.outlineOffset = '4px';
-          }
-        }
-        await sleep(400);
-        if (participating()) { report('participated'); return; }
-      }
-    }
-    const button = findButton();
-    if (!button) { report('nobutton'); return; }
-    let warning = null;
-    try {
-      if (window.igPopin && typeof window.igPopin.showWarning === 'function') {
-        const original = window.igPopin.showWarning.bind(window.igPopin);
-        window.igPopin.showWarning = (options) => {
-          warning = (options && options.message) || 'warning';
-          return original(options);
-        };
-      }
-    } catch (e) { /* page différente de celle attendue */ }
-    // Laisse la page finir de se charger avant de cliquer.
-    await sleep(1500);
-    button.scrollIntoView({ block: 'center' });
-    button.click();
-    const clickDeadline = Date.now() + 15000;
-    while (Date.now() < clickDeadline) {
-      await sleep(250);
-      if (participating()) { report('participated'); return; }
-      if (warning) { report('error', warning); return; }
-      if (captchaVisible()) { report('captcha'); return; }
-    }
-    report(captchaVisible() ? 'captcha' : 'timeout');
-  })();
-})();"#;
+/// Script injecté dans la page (voir `page_script.js`, testé dans un navigateur par `npm test`).
+const SCRIPT_TEMPLATE: &str = include_str!("page_script.js");
+/// Demande au script de ne plus cliquer. S'il a déjà cliqué, il donne quand même le résultat.
+const STOP_SCRIPT: &str = "window.__giveawayIgStop = true;";
 
 fn js_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
@@ -230,6 +106,12 @@ pub fn parse_report(url: &Url) -> Option<Report> {
     } else {
         Some(report)
     }
+}
+
+/// L'utilisateur arrête ou passe : le script ne doit plus cliquer sur la page en cours.
+/// `false` si la fenêtre n'existe plus.
+pub fn stop_script(app: &AppHandle) -> bool {
+    ig_window(app).is_some_and(|window| window.eval(STOP_SCRIPT).is_ok())
 }
 
 /// Jeton aléatoire pour reconnaître les rapports de la page en cours.
@@ -291,6 +173,18 @@ pub fn popup_allowed(url: &Url) -> bool {
                     .any(|h| host == *h || host.ends_with(&format!(".{h}")))
             })
             .unwrap_or(false)
+}
+
+/// La fenêtre Instant Gaming peut-elle aller à cette adresse ? Jamais vers l'interface de
+/// l'application (qui, elle, a accès aux commandes), ni vers les fichiers de l'ordinateur.
+fn navigation_allowed(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" | "asset" | "ipc" | "file" => false,
+        "http" | "https" => !url
+            .host_str()
+            .is_some_and(|h| h == "localhost" || h.ends_with(".localhost")),
+        _ => true,
+    }
 }
 
 /// Hôtes autorisés pour la photo de profil (CDN d'Instant Gaming).
@@ -404,7 +298,7 @@ pub fn open_ig(
                 }
                 return false;
             }
-            true
+            navigation_allowed(url)
         })
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished {
@@ -560,5 +454,29 @@ mod tests {
     #[test]
     fn tokens_differ() {
         assert_ne!(new_token(), new_token());
+    }
+
+    #[test]
+    fn instant_gaming_window_never_loads_the_app_or_local_files() {
+        let allowed = |u: &str| navigation_allowed(&Url::parse(u).unwrap());
+        for url in [
+            "tauri://localhost/",
+            "http://tauri.localhost/index.html",
+            "https://tauri.localhost/",
+            "http://ipc.localhost/get_overview",
+            "http://localhost:1420/",
+            "file:///C:/Windows/win.ini",
+        ] {
+            assert!(!allowed(url), "{url}");
+        }
+        for url in [
+            "https://www.instant-gaming.com/fr/giveaway/ABC",
+            "https://accounts.google.com/o/oauth2",
+            "https://localhost.example.com/",
+            "about:blank",
+            "mailto:support@example.com",
+        ] {
+            assert!(allowed(url), "{url}");
+        }
     }
 }

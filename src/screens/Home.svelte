@@ -15,6 +15,7 @@
     since,
     startAllAccounts,
     startSession,
+    stopCheck,
     t,
     updateLists,
     winText,
@@ -58,10 +59,7 @@
   // Gains pas encore vus, et bandeau « nouveau mois » (une fois par mois, si rien n'est encore fait).
   const unseenWins = $derived((o?.meta.wins ?? []).filter((w) => !w.seen));
   const firstWin = $derived(unseenWins[0]);
-  const thisMonth = (() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  })();
+  const thisMonth = $derived(o?.stats.monthly.at(-1)?.month);
   const showMonth = $derived(
     queue > 0 && (o?.stats.doneThisMonth ?? 0) === 0 && (o?.stats.totalParticipations ?? 0) > 0 && o?.meta.seenMonth !== thisMonth,
   );
@@ -156,6 +154,11 @@
           {t('home.refresh')}
         {/if}
       </button>
+      {#if app.checking}
+        <button type="button" class="btn btn-quiet refresh" onclick={stopCheck}>
+          <Icon name="stop" size={16} />{t('check.stop')}
+        </button>
+      {/if}
     </div>
 
     <div class="orbit">

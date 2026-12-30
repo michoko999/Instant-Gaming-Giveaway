@@ -16,10 +16,10 @@
     refresh,
     removeAccount,
     saveSettings,
-    shortMessage,
     switchAccount,
     t,
     reportProblem,
+    shortMessage,
     toast,
     verifyLogin,
     SAFE_MIN_DELAY,
@@ -54,9 +54,9 @@
 
   const LIMITS = [20, 40, 80, 0];
 
-  async function toggleSource(source: Source) {
-    if (!s) return;
-    await saveSettings({ sources: s.sources.map((x) => (x.id === source.id ? { ...x, enabled: !x.enabled } : x)) });
+  function toggleSource({ id, enabled }: Source) {
+    // D'après les réglages du moment : deux sources changées coup sur coup le sont toutes les deux.
+    return saveSettings(({ sources }) => ({ sources: sources.map((x) => (x.id === id ? { ...x, enabled: !enabled } : x)) }));
   }
 
   async function addSource(event: SubmitEvent) {
@@ -71,7 +71,7 @@
     }
   }
 
-  // Sauvegardes automatiques (avant chaque nouvelle version) : restauration d'un second clic.
+  // Sauvegardes automatiques (chaque semaine et avant chaque nouvelle version) : restauration d'un second clic.
   let backups = $state<BackupInfo[]>([]);
   let confirmRestore = $state<string | null>(null);
   let restoreTimer: ReturnType<typeof setTimeout> | undefined;
@@ -82,6 +82,7 @@
       .catch(() => (backups = []));
   });
   function backupLabel(b: BackupInfo): string {
+    if (b.reason === 'weekly') return t('set.backupWeekly');
     return b.reason === 'restore' ? t('set.backupBeforeRestore') : t('set.backupBeforeVersion', { v: b.toVersion });
   }
   async function askRestore(id: string) {

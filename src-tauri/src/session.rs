@@ -1,19 +1,28 @@
 //! Déroulement d'une session de participation (automatique ou manuelle).
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, UserAttentionType};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::time::Instant;
 
 use crate::automation::{self, Report, ScriptMode, Visibility};
 use crate::checker::giveaway_url;
-use crate::model::{Outcome, SessionMode, SessionSummary, SAFE_MIN_DELAY};
+use crate::model::{Outcome, SessionMode, SessionSummary, Status, SAFE_MIN_DELAY};
 use crate::state::AppState;
 
 /// Délai maximal d'attente d'une réponse de la page en mode automatique.
 const AUTO_TIMEOUT: Duration = Duration::from_secs(45);
+/// « Arrêter », « Passer » ou « Suivant » pendant qu'une page travaille : temps laissé à une
+/// participation déjà envoyée pour être confirmée par le site, puis notée.
+const LAST_WORD_AUTO: Duration = Duration::from_millis(2500);
+const LAST_WORD_MANUAL: Duration = Duration::from_millis(900);
+/// Concours d'affilée renvoyés vers une autre page avant de douter : ce n'est sans doute pas eux
+/// qui sont terminés, mais le site qui a un problème.
+const MAX_REDIRECTS: usize = 3;
 /// Pause après une participation détectée en mode manuel, avant de passer au suivant.
 const MANUAL_AFTER_SUCCESS: Duration = Duration::from_millis(1200);
 /// Mode prudent : arrêt dès la première vérification « êtes-vous humain ? » demandée par le site.
@@ -85,12 +94,14 @@ enum Wait {
 }
 
 /// Lance une session en arrière-plan. Renvoie le nombre de concours à traiter.
-/// `limited` vaut la limite appliquée à la file (0 si aucune).
+/// `limited` vaut la limite appliquée à la file (0 si aucune). La session reste attachée à
+/// `account`, le compte dont la file a été calculée.
 pub fn start(
     app: &AppHandle,
     mode: SessionMode,
     codes: Vec<String>,
     limited: usize,
+    account: String,
 ) -> Result<usize, String> {
     if codes.is_empty() {
         return Err("no-giveaways".into());
@@ -104,26 +115,28 @@ pub fn start(
             return Err("session-running".into());
         }
         *session = Some(ctl_tx);
+        // Vérifié une fois la session inscrite : `ProbeGuard` fait l'inverse, donc une session et
+        // une vérification de compte ne peuvent pas prendre la fenêtre en même temps.
+        if state.probing.load(Ordering::SeqCst) {
+            *session = None;
+            return Err("probing".into());
+        }
     }
     if let Ok(mut reports) = state.reports.lock() {
         *reports = Some(rep_tx);
     }
     let total = codes.len();
     let handle = app.clone();
-    // La session reste attachée au compte actif au moment du lancement.
-    let account = state
-        .store
-        .lock()
-        .map(|s| s.active_account())
-        .unwrap_or_else(|_| crate::model::MAIN_ACCOUNT.to_string());
     tauri::async_runtime::spawn(async move {
         run(handle, mode, codes, limited, account, ctl_rx, rep_rx).await;
     });
     Ok(total)
 }
 
-/// Comme `wait_event`, mais le temps passé en pause ne compte pas : la page continue pendant ce
-/// temps, et sa réponse est lue à la reprise (rouvrir la page donnerait « déjà inscrit »).
+/// Comme `wait_event`, mais une pause n'interrompt pas l'attente : la page continue pendant ce
+/// temps (la rouvrir donnerait « déjà inscrit » ou une deuxième participation), et son résultat
+/// est rendu dès qu'il arrive, même si l'utilisateur arrête ou ferme sans reprendre.
+/// `on_pause` est appelé à chaque pause et à chaque reprise.
 async fn wait_page(
     ctl: &mut UnboundedReceiver<Control>,
     rep: &mut UnboundedReceiver<Report>,
@@ -131,17 +144,36 @@ async fn wait_page(
     timeout: Duration,
     mut on_pause: impl FnMut(bool),
 ) -> Wait {
+    let deadline = Instant::now() + timeout;
     loop {
-        match wait_event(ctl, rep, token, timeout).await {
-            Wait::Control(Control::Resume) => {}
-            Wait::Control(Control::Pause) => {
-                on_pause(true);
-                if !wait_resume(ctl).await {
-                    return Wait::Control(Control::Stop);
-                }
-                on_pause(false);
-            }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match wait_event(ctl, rep, token, left).await {
+            Wait::Control(Control::Pause) => on_pause(true),
+            Wait::Control(Control::Resume) => on_pause(false),
             other => return other,
+        }
+    }
+}
+
+/// Participation déjà faite sur la page en cours, si elle est confirmée avant `grace`.
+async fn last_word(
+    rep: &mut UnboundedReceiver<Report>,
+    token: &str,
+    grace: Duration,
+) -> Option<Outcome> {
+    let deadline = Instant::now() + grace;
+    loop {
+        // Un rapport déjà arrivé est lu même si `grace` est nul.
+        let report = match rep.try_recv() {
+            Ok(report) => report,
+            Err(_) => tokio::time::timeout_at(deadline, rep.recv()).await.ok()??,
+        };
+        if report.token == token {
+            return match report.kind.as_str() {
+                "participated" => Some(Outcome::Participated),
+                "already" => Some(Outcome::Already),
+                _ => None,
+            };
         }
     }
 }
@@ -180,6 +212,10 @@ async fn wait_resume(ctl: &mut UnboundedReceiver<Control>) -> bool {
 }
 
 fn emit_progress(app: &AppHandle, progress: &Progress) {
+    // Gardé aussi côté Rust : l'interface le relit si elle est rechargée pendant la session.
+    if let Ok(mut current) = app.state::<AppState>().progress.lock() {
+        *current = Some(progress.clone());
+    }
     let _ = app.emit("session-progress", progress);
 }
 
@@ -201,7 +237,7 @@ fn map_auto_report(report: &Report) -> Option<(Outcome, Option<String>, bool)> {
         "captcha" => (Outcome::Captcha, None, false),
         "login" => return None,
         "nobutton" => (Outcome::Error, Some("button-not-found".into()), false),
-        "timeout" => (Outcome::Error, Some("no-response".into()), false),
+        "timeout" | "unreachable" => (Outcome::Error, Some("no-response".into()), false),
         "error" => (Outcome::Error, report.message.clone(), true),
         other => (Outcome::Error, Some(other.to_string()), false),
     })
@@ -227,10 +263,9 @@ async fn run(
         Err(_) => ("fr".to_string(), SAFE_MIN_DELAY, true, false),
     };
     // En mode automatique, la fenêtre peut rester cachée ; la fermer la cache sans arrêter la session.
-    state.ig_hide_on_close.store(
-        mode == SessionMode::Auto,
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    state
+        .ig_hide_on_close
+        .store(mode == SessionMode::Auto, Ordering::SeqCst);
     let careful = safe && mode == SessionMode::Auto;
     // En mode prudent, on laisse toujours au moins quelques secondes entre deux concours.
     let delay = if careful {
@@ -266,6 +301,10 @@ async fn run(
     };
     let mut i = 0;
     let mut first = true;
+    // Pause demandée pendant une participation automatique (voir plus bas).
+    let mut paused = false;
+    // Concours d'affilée « terminés » parce que le site a renvoyé vers une autre page.
+    let mut redirected: Vec<String> = Vec::new();
 
     'session: while i < total {
         let code = codes[i].clone();
@@ -285,6 +324,13 @@ async fn run(
         while rep.try_recv().is_ok() {}
 
         let mut site_warning = false;
+        let mut redirect = false;
+        // Arrêt demandé : la page en cours est notée si besoin, puis la session se termine.
+        let mut stop = false;
+        let grace = match mode {
+            SessionMode::Auto => LAST_WORD_AUTO,
+            SessionMode::Manual => LAST_WORD_MANUAL,
+        };
         let visibility = match (first, mode) {
             (false, _) => Visibility::Keep,
             (true, SessionMode::Manual) => Visibility::Focus,
@@ -298,9 +344,12 @@ async fn run(
                     first = false;
                     match mode {
                         SessionMode::Auto => {
+                            // La page a peut-être déjà envoyé la participation quand on demande une
+                            // pause : son résultat est attendu, et noté tout de suite.
                             let wait =
-                                wait_page(&mut ctl, &mut rep, &token, AUTO_TIMEOUT, |paused| {
-                                    progress.state = if paused { "paused" } else { "running" };
+                                wait_page(&mut ctl, &mut rep, &token, AUTO_TIMEOUT, |pause| {
+                                    paused = pause;
+                                    progress.state = if pause { "paused" } else { "running" };
                                     emit_progress(&app, &progress);
                                 })
                                 .await;
@@ -308,10 +357,16 @@ async fn run(
                                 Wait::Report(report) => match map_auto_report(&report) {
                                     Some((outcome, message, warning)) => {
                                         site_warning = warning;
+                                        redirect = is_redirect(&report);
                                         (outcome, message)
                                     }
                                     None => {
                                         // Compte déconnecté : on attend que l'utilisateur se connecte.
+                                        // Sans script : il participerait à la place de l'utilisateur
+                                        // sur chaque page ouverte pendant la connexion.
+                                        state.set_script(None);
+                                        set_connected(&app, &account, false);
+                                        paused = false;
                                         progress.state = "login";
                                         emit_progress(&app, &progress);
                                         if let Some(window) = automation::ig_window(&app) {
@@ -325,14 +380,19 @@ async fn run(
                                     }
                                 },
                                 Wait::Timeout => (Outcome::Error, Some("no-response".into())),
-                                Wait::Control(control) => match control {
-                                    Control::Skip | Control::Next => (Outcome::Skipped, None),
-                                    // Pause et reprise sont traitées par `wait_page`.
-                                    _ => {
-                                        summary.stopped = true;
-                                        break 'session;
-                                    }
-                                },
+                                // Pause et reprise sont traitées par `wait_page`.
+                                Wait::Control(control) => {
+                                    stop = control.stops();
+                                    // Page encore en chargement : elle ne recevra pas le script.
+                                    state.set_script(None);
+                                    let grace = if automation::stop_script(&app) {
+                                        grace
+                                    } else {
+                                        Duration::ZERO
+                                    };
+                                    let done = last_word(&mut rep, &token, grace).await;
+                                    (done.unwrap_or(Outcome::Skipped), None)
+                                }
                             }
                         }
                         SessionMode::Manual => {
@@ -363,10 +423,18 @@ async fn run(
                                             break;
                                         }
                                         "ended" => {
+                                            redirect = is_redirect(&report);
                                             result = (Outcome::Ended, None);
                                             break;
                                         }
-                                        "login" => login = true,
+                                        "unreachable" => {
+                                            result = (Outcome::Error, Some("no-response".into()));
+                                            break;
+                                        }
+                                        "login" => {
+                                            set_connected(&app, &account, false);
+                                            login = true;
+                                        }
                                         _ => {}
                                     },
                                     Wait::Control(Control::Next) if !login => break,
@@ -382,24 +450,51 @@ async fn run(
                                         progress.state = "paused";
                                         emit_progress(&app, &progress);
                                         if !wait_resume(&mut ctl).await {
-                                            summary.stopped = true;
-                                            break 'session;
+                                            stop = true;
+                                            break;
                                         }
                                     }
                                     Wait::Control(Control::Stop | Control::IgClosed) => {
-                                        summary.stopped = true;
-                                        break 'session;
+                                        stop = true;
+                                        break;
                                     }
                                 }
                             }
                             progress.countdown = None;
+                            // Clic sur « Participer » juste avant « Suivant », « Arrêter » ou la fin
+                            // du compte à rebours : le site n'a pas encore confirmé.
+                            if stop || matches!(result.0, Outcome::Opened | Outcome::Skipped) {
+                                let grace = if automation::ig_window(&app).is_some() {
+                                    grace
+                                } else {
+                                    Duration::ZERO
+                                };
+                                if let Some(done) = last_word(&mut rep, &token, grace).await {
+                                    result = (done, None);
+                                }
+                            }
                             result
                         }
                     }
                 }
             };
 
-        record(&app, &account, &code, outcome, mode, message.clone(), i);
+        // Page traitée : le script ne doit plus agir si l'utilisateur navigue dans la fenêtre.
+        state.set_script(None);
+        if stop && !outcome.done_for_month() {
+            // Arrêté avant d'avoir participé : rien à noter pour ce concours.
+            summary.stopped = true;
+            break 'session;
+        }
+        record(&app, &account, &code, outcome, mode, message.clone());
+        if redirect {
+            redirected.push(code.clone());
+            if redirected.len() >= MAX_REDIRECTS {
+                doubt(&app, &redirected);
+            }
+        } else {
+            redirected.clear();
+        }
         match outcome {
             Outcome::Participated => summary.participated += 1,
             Outcome::Already => summary.already += 1,
@@ -427,6 +522,10 @@ async fn run(
         );
         i += 1;
         progress.index = i;
+        if stop {
+            summary.stopped = true;
+            break 'session;
+        }
 
         // Garde-fous : on s'arrête dès que le site montre des signes de méfiance ou ne répond plus.
         if outcome == Outcome::Error && !site_warning {
@@ -441,40 +540,50 @@ async fn run(
             Some("warning")
         } else if careful && captchas >= SAFE_MAX_CAPTCHAS {
             Some("captcha")
-        } else if mode == SessionMode::Auto && consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
+        } else if consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
             Some("errors")
         } else {
             None
         };
         if let Some(reason) = stop_reason {
+            // Noté même au dernier concours : la série « tous les comptes » doit s'arrêter aussi.
+            summary.stop_reason = Some(reason.to_string());
             if i < total {
                 summary.stopped = true;
-                summary.stop_reason = Some(reason.to_string());
                 break 'session;
             }
         }
 
-        // Rythme entre deux concours en mode automatique.
-        if mode == SessionMode::Auto && i < total && outcome != Outcome::Skipped {
+        // Rythme entre deux concours en mode automatique (pas d'attente après « Passer »).
+        if mode == SessionMode::Auto && i < total {
+            let wait = if outcome == Outcome::Skipped {
+                0.0
+            } else {
+                delay
+            };
             progress.remaining_secs = estimate(mode, total - i, delay);
             emit_progress(&app, &progress);
-            let pace = tokio::time::sleep(Duration::from_secs_f64(delay));
+            let pace = tokio::time::sleep(Duration::from_secs_f64(wait));
             tokio::pin!(pace);
             loop {
+                if paused {
+                    progress.state = "paused";
+                    emit_progress(&app, &progress);
+                    if !wait_resume(&mut ctl).await {
+                        summary.stopped = true;
+                        break 'session;
+                    }
+                    // Une pause très courte ne raccourcit pas le délai entre deux concours.
+                    paused = false;
+                    progress.state = "running";
+                    emit_progress(&app, &progress);
+                }
                 tokio::select! {
                     _ = &mut pace => break,
                     control = ctl.recv() => match control.unwrap_or(Control::Stop) {
                         Control::Next | Control::Skip => break,
                         Control::Resume => {}
-                        Control::Pause => {
-                            progress.state = "paused";
-                            emit_progress(&app, &progress);
-                            if !wait_resume(&mut ctl).await {
-                                summary.stopped = true;
-                                break 'session;
-                            }
-                            break;
-                        }
+                        Control::Pause => paused = true,
                         Control::Stop | Control::IgClosed => {
                             summary.stopped = true;
                             break 'session;
@@ -485,7 +594,48 @@ async fn run(
         }
     }
 
-    finish(&app, summary, progress);
+    finish(&app, summary, progress).await;
+}
+
+/// Le site a renvoyé vers une autre page au lieu d'afficher le concours.
+fn is_redirect(report: &Report) -> bool {
+    report.kind == "ended" && report.message.as_deref() == Some("redirect")
+}
+
+/// Trop de concours « terminés » d'affilée pour que ce soit vrai : ils redeviennent « à vérifier »
+/// et la prochaine mise à jour de la liste relira leur page.
+fn doubt(app: &AppHandle, codes: &[String]) {
+    let state = app.state::<AppState>();
+    let Ok(mut store) = state.store.lock() else {
+        return;
+    };
+    for code in codes {
+        store.set_status(code, Status::Unknown, Utc::now());
+    }
+    let _ = store.save_giveaways();
+}
+
+/// Note si le compte est connecté, d'après ce que le site vient de répondre.
+fn set_connected(app: &AppHandle, account: &str, connected: bool) {
+    let state = app.state::<AppState>();
+    if connected {
+        state.paths.keep_profile(account);
+    }
+    let Ok(mut store) = state.store.lock() else {
+        return;
+    };
+    match store.accounts.get_mut(account) {
+        Some(a) if a.connected != connected => a.connected = connected,
+        _ => return,
+    }
+    let _ = store.save_accounts();
+}
+
+/// Prévient l'interface que les données n'ont pas pu être écrites (disque plein, dossier retiré…).
+fn warn_if_unsaved(app: &AppHandle, saved: std::io::Result<()>) {
+    if saved.is_err() {
+        let _ = app.emit("save-failed", ());
+    }
 }
 
 fn record(
@@ -495,45 +645,53 @@ fn record(
     outcome: Outcome,
     mode: SessionMode,
     message: Option<String>,
-    index: usize,
 ) {
+    if matches!(outcome, Outcome::Participated | Outcome::Already) {
+        set_connected(app, account, true);
+    }
     let state = app.state::<AppState>();
     let Ok(mut store) = state.store.lock() else {
         return;
     };
     store.record(account, code, outcome, mode, message, Utc::now());
-    let _ = store.save_giveaways();
-    if index % 5 == 4 {
-        let _ = store.save_history();
-    }
+    // Enregistré à chaque concours : fermer l'application en pleine session ne perd rien.
+    let saved = store.save_giveaways().and(store.save_history());
+    drop(store);
+    warn_if_unsaved(app, saved);
 }
 
-fn finish(app: &AppHandle, mut summary: SessionSummary, mut progress: Progress) {
+async fn finish(app: &AppHandle, mut summary: SessionSummary, mut progress: Progress) {
     let state = app.state::<AppState>();
     summary.finished_at = Some(Utc::now());
     if let Ok(mut store) = state.store.lock() {
         store.meta.last_session = Some(summary.clone());
-        let _ = store.save_history();
-        let _ = store.save_giveaways();
-        let _ = store.save_meta();
+        let saved = store
+            .save_history()
+            .and(store.save_giveaways())
+            .and(store.save_meta());
+        drop(store);
+        warn_if_unsaved(app, saved);
     }
+    state.set_script(None);
+    state.ig_hide_on_close.store(false, Ordering::SeqCst);
+    // La session reste inscrite jusqu'à la fermeture de la fenêtre : sinon, le signal de fermeture
+    // pourrait arrêter la session suivante, lancée aussitôt.
+    automation::close_ig_and_wait(app).await;
     if let Ok(mut session) = state.session.lock() {
         *session = None;
     }
     if let Ok(mut reports) = state.reports.lock() {
         *reports = None;
     }
-    state.set_script(None);
-    state
-        .ig_hide_on_close
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    automation::close_ig(app);
+    if let Ok(mut current) = state.progress.lock() {
+        *current = None;
+    }
 
     progress.state = "finished";
     progress.current = None;
     progress.countdown = None;
     progress.remaining_secs = 0;
-    emit_progress(app, &progress);
+    let _ = app.emit("session-progress", &progress);
     let _ = app.emit("session-finished", &summary);
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.request_user_attention(Some(UserAttentionType::Informational));
@@ -580,7 +738,9 @@ mod tests {
             .await;
             page.await.unwrap();
             assert!(matches!(wait, Wait::Report(r) if r.kind == "participated"));
-            assert_eq!(states, vec![true, false]);
+            // Rendue pendant la pause, sans attendre la reprise : elle est donc notée même si la
+            // session est arrêtée ou l'application fermée entre-temps.
+            assert_eq!(states, vec![true]);
         });
     }
 
@@ -608,5 +768,34 @@ mod tests {
         assert_eq!(map("timeout"), Some((Outcome::Error, false)));
         // Compte déconnecté : pas un résultat, la session attend.
         assert_eq!(map("login"), None);
+    }
+
+    #[test]
+    fn an_entry_sent_just_before_stopping_is_kept() {
+        tauri::async_runtime::block_on(async {
+            let grace = Duration::from_millis(400);
+            // Confirmée un peu après l'arrêt ; le rapport d'une page précédente est ignoré.
+            let (tx, mut rep) = unbounded_channel();
+            tx.send(report("participated", "old")).unwrap();
+            let late = tx.clone();
+            let page = tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                late.send(report("participated", "tok")).unwrap();
+            });
+            let done = last_word(&mut rep, "tok", grace).await;
+            assert_eq!(done, Some(Outcome::Participated));
+            page.await.unwrap();
+            // Déjà arrivée quand la fenêtre a été fermée.
+            tx.send(report("already", "tok")).unwrap();
+            let done = last_word(&mut rep, "tok", Duration::ZERO).await;
+            assert_eq!(done, Some(Outcome::Already));
+            // Pas de participation : clic évité à temps, ou page muette.
+            tx.send(report("cancelled", "tok")).unwrap();
+            assert_eq!(last_word(&mut rep, "tok", grace).await, None);
+            assert_eq!(
+                last_word(&mut rep, "tok", Duration::from_millis(30)).await,
+                None
+            );
+        });
     }
 }

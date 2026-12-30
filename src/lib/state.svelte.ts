@@ -10,6 +10,7 @@ import {
   type LogEntry,
   type Overview,
   type Progress,
+  type SessionAction,
   type SessionMode,
   type SessionSummary,
   type Settings,
@@ -167,10 +168,20 @@ export function minDelay(settings: Settings | undefined | null): number {
   return settings?.safeMode ?? true ? SAFE_MIN_DELAY : 2;
 }
 
-export async function saveSettings(patch: Partial<Settings>) {
+/** Enregistrements l'un après l'autre : deux réglages changés coup sur coup partiraient sinon des
+ * mêmes valeurs, et le second annulerait le premier. */
+type Patch = Partial<Settings> | ((current: Settings) => Partial<Settings>);
+let saving: Promise<void> = Promise.resolve();
+export function saveSettings(patch: Patch): Promise<void> {
+  saving = saving.then(() => applySettings(patch));
+  return saving;
+}
+
+async function applySettings(patch: Patch) {
   if (!app.overview) return;
   try {
-    const next = { ...app.overview.settings, ...patch };
+    const current = app.overview.settings;
+    const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
     const saved = await api.saveSettings(next);
     app.overview.settings = saved;
     app.lang = saved.language;
@@ -182,8 +193,9 @@ export async function saveSettings(patch: Partial<Settings>) {
   }
 }
 
-/** Récupère les listes puis vérifie les concours (tous, ou seulement les nouveaux). */
-export async function updateLists(scope: CheckScope = 'unknown', withSync = true) {
+/** Récupère les listes puis vérifie les concours (tous, ou seulement les nouveaux).
+ * `quiet` : au démarrage, une seule source en panne n'est signalée que dans les Paramètres. */
+export async function updateLists(scope: CheckScope = 'unknown', withSync = true, quiet = false) {
   if (app.syncing || app.checking) return;
   try {
     if (withSync) {
@@ -191,15 +203,18 @@ export async function updateLists(scope: CheckScope = 'unknown', withSync = true
       const report = await api.sync();
       app.syncing = false;
       app.sources = Object.fromEntries(report.sources.map((s) => [s.id, s]));
-      if (report.sources.length > 0 && report.sources.every((s) => !s.ok)) {
-        fail(report.sources.map((s) => `${s.name} : ${shortMessage(s.error) || '?'}`).join(' · '));
+      const failed = report.sources.filter((s) => !s.ok);
+      if (failed.length > 0 && (!quiet || failed.length === report.sources.length)) {
+        toast(t('sync.failed', { list: failed.map((s) => `${s.name} (${shortMessage(s.error) || '?'})`).join(' · ') }), 'error');
       }
     }
     app.checking = true;
     app.check = null;
     const report = await api.check(scope);
     if (report.blocked) toast(t('check.blocked'), 'error');
+    else if (report.cancelled) toast(t('check.cancelled'));
     else if (report.offline) toast(t('check.offline'), 'error');
+    else if (report.changed) toast(t('check.changed'), 'error');
   } catch (e) {
     fail(e);
   } finally {
@@ -210,12 +225,23 @@ export async function updateLists(scope: CheckScope = 'unknown', withSync = true
   }
 }
 
+/** Arrête la vérification en cours ; `updateLists` se termine alors toute seule. */
+export function stopCheck() {
+  api.cancelCheck().catch(fail);
+}
+
+/** Sessions terminées depuis l'ouverture de l'interface. */
+let finishedSessions = 0;
+
 export async function startSession(mode: SessionMode, codes?: string[]): Promise<boolean> {
+  const before = finishedSessions;
   try {
     app.logs = [];
     app.summary = null;
     app.session = null;
     const total = await api.startSession(mode, codes);
+    // Une session très courte peut se terminer avant cette réponse : ne pas revenir dessus.
+    if (finishedSessions !== before) return true;
     // Le premier événement de progression peut arriver avant la réponse : on ne l'écrase pas.
     app.session ??= {
       state: 'running',
@@ -241,6 +267,19 @@ export async function startSession(mode: SessionMode, codes?: string[]): Promise
   }
 }
 
+/** Commande de la session en cours. Si elle n'existe plus, on quitte son écran au lieu d'y rester
+ * bloqué. */
+export async function controlSession(action: SessionAction) {
+  try {
+    await api.sessionControl(action);
+  } catch (e) {
+    if (e !== 'no-session') return fail(e);
+    app.session = null;
+    await refresh().catch(() => {});
+    if (app.screen === 'session' && !app.multi) app.screen = 'home';
+  }
+}
+
 let listenersReady = false;
 export async function setupListeners() {
   if (listenersReady) return;
@@ -253,7 +292,9 @@ export async function setupListeners() {
   await events.sessionLog((entry) => {
     app.logs = [entry, ...app.logs].slice(0, 200);
   });
+  await events.saveFailed(() => fail('save-failed'));
   await events.sessionFinished(async (summary) => {
+    finishedSessions += 1;
     app.session = null;
     await refresh().catch(() => {});
     if (app.multi) {
@@ -313,7 +354,9 @@ export async function verifyLogin(): Promise<boolean> {
     const account = activeAccount();
     if (ok) {
       app.loginPending = false;
-      toast(account?.name ? t('account.connectedAs', { name: account.name }) : t('account.connected'));
+      const same = app.overview?.accounts.find((a) => a.id !== account?.id && a.profileUrl && a.profileUrl === account?.profileUrl);
+      if (same) toast(t('account.duplicate', { name: accountName(same) }), 'error');
+      else toast(account?.name ? t('account.connectedAs', { name: account.name }) : t('account.connected'));
     } else {
       toast(t('onb.notConnected'), 'error');
     }
@@ -390,6 +433,15 @@ export async function logoutAccount() {
 export async function boot() {
   await setupListeners();
   const overview = await refresh();
+  if (overview.damagedFiles.length > 0) {
+    toast(t('data.damaged', { files: overview.damagedFiles.join(', ') }), 'error');
+  }
+  if (overview.session) {
+    // Interface rechargée (F5) pendant une session : on la retrouve, avec ses boutons.
+    app.session = overview.session;
+    app.screen = 'session';
+    return;
+  }
   if (!overview.settings.onboardingDone) {
     const preferred = navigator.language.slice(0, 2) as Lang;
     if (LANGUAGES.some((l) => l.code === preferred) && preferred !== overview.settings.language) {
@@ -409,8 +461,17 @@ export async function boot() {
   if (overview.settings.syncOnStart && !overview.busy && !overview.sessionRunning) {
     const lastCheck = overview.meta.lastCheck ? new Date(overview.meta.lastCheck).getTime() : 0;
     const stale = Date.now() - lastCheck > 6 * 3600 * 1000;
-    updateLists(stale ? 'all' : 'unknown');
+    updateLists(stale ? 'all' : 'unknown', true, true);
   }
+}
+
+/** Application laissée ouverte : au changement de jour (donc de mois), les compteurs repartent. */
+let shownDay = new Date().toDateString();
+export function refreshOnNewDay() {
+  const today = new Date().toDateString();
+  if (today === shownDay || !app.overview || app.session) return;
+  shownDay = today;
+  refresh().catch(() => {});
 }
 
 // ---------------------------------------------------------------------------

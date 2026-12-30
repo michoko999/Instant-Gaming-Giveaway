@@ -1,13 +1,16 @@
 //! Stockage local en JSON, dans le dossier de données de l'application.
-//! Chaque fichier est écrit de façon atomique (fichier temporaire puis renommage).
+//! Chaque fichier est écrit de façon atomique (fichier temporaire, écriture sur le disque, puis
+//! renommage). Un fichier illisible n'est jamais écrasé : une copie `.bak` est gardée à côté, et
+//! ce qui manque est repris de la dernière sauvegarde (voir `backup.rs`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine;
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -21,12 +24,14 @@ const ACCOUNTS_FILE: &str = "accounts.json";
 /// Dossier des photos de profil, dans le dossier de données.
 pub const AVATARS_DIR: &str = "avatars";
 const MAX_HISTORY: usize = 20_000;
+/// Concours suivis au plus : une source externe déréglée ne doit pas en ajouter sans fin.
+const MAX_GIVEAWAYS: usize = 10_000;
 
 /// Langue enregistrée dans les réglages, sans rien charger d'autre.
 pub fn saved_language(dir: &Path) -> String {
     fs::read(dir.join(SETTINGS_FILE))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)).ok())
         .and_then(|v| v.get("language")?.as_str().map(str::to_string))
         .unwrap_or_default()
 }
@@ -38,17 +43,20 @@ pub struct Store {
     pub history: Vec<HistoryEntry>,
     pub meta: Meta,
     pub accounts: Accounts,
+    /// Fichiers abîmés trouvés au démarrage (une copie `.bak` a été gardée).
+    pub damaged: Vec<String>,
     /// Photos de profil déjà converties en `data:` (identifiant du compte → image).
     avatar_cache: HashMap<String, Option<String>>,
 }
 
 impl Store {
     pub fn load(dir: &Path) -> Store {
-        let mut settings: Settings = read_json(&dir.join(SETTINGS_FILE));
+        let mut damaged = Vec::new();
+        let mut settings: Settings = read_json(&dir.join(SETTINGS_FILE), &mut damaged);
         settings.sanitize();
         let accounts_path = dir.join(ACCOUNTS_FILE);
         let first_run_with_accounts = !accounts_path.exists();
-        let mut accounts: Accounts = read_json(&accounts_path);
+        let mut accounts: Accounts = read_json(&accounts_path, &mut damaged);
         if first_run_with_accounts {
             // Version à un seul compte : il devient le premier compte, avec son profil d'origine.
             if let Some(main) = accounts.get_mut(MAIN_ACCOUNT) {
@@ -59,21 +67,104 @@ impl Store {
         let mut store = Store {
             dir: dir.to_path_buf(),
             settings,
-            giveaways: read_json(&dir.join(GIVEAWAYS_FILE)),
-            history: read_json(&dir.join(HISTORY_FILE)),
-            meta: read_json(&dir.join(META_FILE)),
+            giveaways: read_list(&dir.join(GIVEAWAYS_FILE), &mut damaged),
+            history: read_list(&dir.join(HISTORY_FILE), &mut damaged),
+            meta: read_json(&dir.join(META_FILE), &mut damaged),
             accounts,
+            damaged,
             avatar_cache: HashMap::new(),
         };
         store.migrate_marks();
-        if store.repair_glued_codes() {
+        store.complete_from_backup();
+        // Un fichier récupéré est réécrit tout de suite : l'original est en `.bak`.
+        let recovered = |name: &str| store.damaged.iter().any(|d| d == name);
+        let [settings, giveaways, history, meta, accounts] = [
+            SETTINGS_FILE,
+            GIVEAWAYS_FILE,
+            HISTORY_FILE,
+            META_FILE,
+            ACCOUNTS_FILE,
+        ]
+        .map(recovered);
+        let repaired = store.repair_glued_codes();
+        if settings {
+            let _ = store.save_settings();
+        }
+        if repaired || giveaways {
             let _ = store.save_giveaways();
+        }
+        if repaired || history {
             let _ = store.save_history();
         }
-        if first_run_with_accounts {
+        if meta {
+            let _ = store.save_meta();
+        }
+        if first_run_with_accounts || accounts {
             let _ = store.save_accounts();
         }
         store
+    }
+
+    /// Listes abîmées : ajoute aux entrées encore lisibles celles de la dernière sauvegarde.
+    fn complete_from_backup(&mut self) {
+        let damaged = |name: &str| self.damaged.iter().any(|d| d == name);
+        let (giveaways, history) = (damaged(GIVEAWAYS_FILE), damaged(HISTORY_FILE));
+        if history {
+            let key = |h: &HistoryEntry| {
+                let code = h.code.to_ascii_uppercase();
+                (code, h.at, h.account_id().to_string())
+            };
+            let mut seen: HashSet<_> = self.history.iter().map(key).collect();
+            let saved: Vec<HistoryEntry> =
+                from_backup(&self.dir.join(HISTORY_FILE)).unwrap_or_default();
+            for entry in saved {
+                // Un compte retiré depuis la sauvegarde ne revient pas.
+                let known = self
+                    .accounts
+                    .list
+                    .iter()
+                    .any(|a| a.id == entry.account_id());
+                if known && seen.insert(key(&entry)) {
+                    self.history.push(entry);
+                }
+            }
+            self.history.sort_by_key(|h| h.at);
+        }
+        if giveaways {
+            let mut seen: HashSet<_> = self
+                .giveaways
+                .iter()
+                .map(|g| g.code.to_ascii_uppercase())
+                .collect();
+            let saved: Vec<Giveaway> =
+                from_backup(&self.dir.join(GIVEAWAYS_FILE)).unwrap_or_default();
+            for giveaway in saved {
+                if seen.insert(giveaway.code.to_ascii_uppercase()) {
+                    self.giveaways.push(giveaway);
+                }
+            }
+            self.migrate_marks();
+            self.marks_from_history();
+        }
+    }
+
+    /// Reprend de l'historique les participations plus récentes que la sauvegarde.
+    fn marks_from_history(&mut self) {
+        for h in std::mem::take(&mut self.history) {
+            if h.outcome.done_for_month()
+                && self.accounts.list.iter().any(|a| a.id == h.account_id())
+            {
+                let account = h.account_id().to_string();
+                if let Some(g) = self.find_mut(&h.code) {
+                    let mark = g.marks.entry(account).or_default();
+                    if mark.participated_at.is_none_or(|at| at < h.at) {
+                        mark.participated_at = Some(h.at);
+                        mark.outcome = Some(h.outcome);
+                    }
+                }
+            }
+            self.history.push(h);
+        }
     }
 
     /// Reprend les anciens champs « dernière participation » dans les marques du premier compte.
@@ -158,6 +249,7 @@ impl Store {
             history: Vec::new(),
             meta: Meta::default(),
             accounts: Accounts::default(),
+            damaged: Vec::new(),
             avatar_cache: HashMap::new(),
         }
     }
@@ -230,21 +322,28 @@ impl Store {
             .collect()
     }
 
+    /// Voir `Account::entries_since`.
+    fn entries_since(&self, account: &str) -> Option<DateTime<Utc>> {
+        let account = self.accounts.list.iter().find(|a| a.id == account)?;
+        account.entries_since
+    }
+
     /// Concours différents faits ce mois-ci par un compte.
     fn done_count(&self, account: &str, now: DateTime<Utc>) -> usize {
+        let since = self.entries_since(account);
         self.history
             .iter()
-            .filter(|h| {
-                h.account_id() == account && h.outcome.done_for_month() && same_month(h.at, now)
-            })
+            .filter(|h| h.account_id() == account && since.is_none_or(|since| h.at >= since))
+            .filter(|h| counts_for_month(h.outcome, h.at, now))
             .map(|h| h.code.to_ascii_uppercase())
             .collect::<HashSet<_>>()
             .len()
     }
 
-    /// Supprime tout ce qui concerne un compte (marques et historique).
+    /// Supprime tout ce qui concerne un compte (marques, historique et gains).
     pub fn forget_account_data(&mut self, account: &str) {
         self.history.retain(|h| h.account_id() != account);
+        self.meta.wins.retain(|w| w.account != account);
         for g in &mut self.giveaways {
             g.marks.remove(account);
         }
@@ -308,6 +407,7 @@ impl Store {
                         g.sources.push(source.clone());
                     }
                 }
+                None if self.giveaways.len() >= MAX_GIVEAWAYS => {}
                 None => {
                     self.giveaways.push(Giveaway {
                         code: code.clone(),
@@ -352,32 +452,53 @@ impl Store {
     }
 
     /// Le compte a déjà participé à ce concours pendant le mois civil en cours.
-    fn done_this_month(g: &Giveaway, account: &str, now: DateTime<Utc>) -> bool {
+    /// `since` : date à partir de laquelle ses participations comptent (voir `entries_since`).
+    fn done_this_month(
+        g: &Giveaway,
+        account: &str,
+        since: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> bool {
         match g.marks.get(account) {
             Some(Mark {
                 participated_at: Some(at),
                 outcome: Some(outcome),
-            }) => outcome.done_for_month() && same_month(*at, now),
+            }) => counts_for_month(*outcome, *at, now) && since.is_none_or(|since| *at >= since),
             _ => false,
         }
     }
 
-    /// Codes à traiter lors d'une session du compte actif, dans l'ordre de la liste.
+    /// Codes à traiter lors d'une session du compte actif.
     pub fn session_queue(&self, now: DateTime<Utc>) -> Vec<String> {
         let account = self.accounts.active().id.clone();
         self.session_queue_for(&account, now)
     }
 
-    /// Codes à traiter lors d'une session d'un compte donné.
+    /// Codes à traiter lors d'une session d'un compte donné : dans l'ordre de la liste, puis ceux
+    /// qui ont échoué la dernière fois, puis ceux déjà faits ce mois-ci (s'ils sont gardés).
+    /// Sans cela, quelques pages en erreur en tête de liste arrêteraient chaque session au même
+    /// endroit, et la limite par session reprendrait toujours les mêmes concours.
     pub fn session_queue_for(&self, account: &str, now: DateTime<Utc>) -> Vec<String> {
-        self.giveaways
+        let since = self.entries_since(account);
+        let mut queue: Vec<(u8, &Giveaway)> = self
+            .giveaways
             .iter()
             .filter(|g| g.status == Status::Active && !g.ignored)
-            .filter(|g| {
-                !(self.settings.skip_done_this_month && Self::done_this_month(g, account, now))
+            .map(|g| {
+                let last = g.marks.get(account).and_then(|m| m.outcome);
+                let rank = if Self::done_this_month(g, account, since, now) {
+                    2
+                } else if matches!(last, Some(Outcome::Error | Outcome::Captcha)) {
+                    1
+                } else {
+                    0
+                };
+                (rank, g)
             })
-            .map(|g| g.code.clone())
-            .collect()
+            .filter(|(rank, _)| !(self.settings.skip_done_this_month && *rank == 2))
+            .collect();
+        queue.sort_by_key(|(rank, _)| *rank);
+        queue.into_iter().map(|(_, g)| g.code.clone()).collect()
     }
 
     pub fn counts(&self, now: DateTime<Utc>) -> Counts {
@@ -425,7 +546,7 @@ impl Store {
                     .wins
                     .iter()
                     .chain(found.iter())
-                    .any(|x| same(x) && x.product_url == w.product_url)
+                    .any(|x| same(x) && same_product(&x.product_url, &w.product_url))
                 {
                     continue;
                 }
@@ -477,14 +598,19 @@ impl Store {
             let excess = self.history.len() - MAX_HISTORY;
             self.history.drain(0..excess);
         }
+        let since = self.entries_since(account);
         if let Some(g) = self.find_mut(code) {
             if outcome == Outcome::Ended {
                 g.status = Status::Ended;
                 g.checked_at = Some(now);
                 return;
             }
+            // Une participation réussie ce mois-ci n'est jamais effacée par une erreur ou par
+            // une page simplement rouverte.
+            let already_done = Self::done_this_month(g, account, since, now);
             let mark = g.marks.entry(account.to_string()).or_default();
             match outcome {
+                Outcome::Opened if already_done => {}
                 Outcome::Participated | Outcome::Already | Outcome::Opened => {
                     mark.participated_at = Some(now);
                     mark.outcome = Some(outcome);
@@ -493,12 +619,6 @@ impl Store {
                     }
                 }
                 Outcome::Captcha | Outcome::Error | Outcome::Login => {
-                    // Ne pas effacer une participation déjà réussie ce mois-ci.
-                    let already_done = mark.outcome.map(|o| o.done_for_month()).unwrap_or(false)
-                        && mark
-                            .participated_at
-                            .map(|at| same_month(at, now))
-                            .unwrap_or(false);
                     if !already_done {
                         mark.outcome = Some(outcome);
                     }
@@ -511,15 +631,13 @@ impl Store {
     /// Statistiques du compte actif.
     pub fn stats(&self, now: DateTime<Utc>) -> Stats {
         let mut stats = Stats::default();
-        let mut done: HashSet<String> = HashSet::new();
         let months = last_months(now, 12);
         let mut monthly = vec![0usize; months.len()];
         let active = self.accounts.active().id.clone();
         for h in self.history.iter().filter(|h| h.account_id() == active) {
-            let this_month = same_month(h.at, now);
             if h.outcome.counts_as_participation() {
                 stats.total_participations += 1;
-                if this_month {
+                if same_month(h.at, now) {
                     stats.this_month += 1;
                 }
                 let local = h.at.with_timezone(&Local);
@@ -530,11 +648,8 @@ impl Store {
                     monthly[i] += 1;
                 }
             }
-            if this_month && h.outcome.done_for_month() {
-                done.insert(h.code.to_ascii_uppercase());
-            }
         }
-        stats.done_this_month = done.len();
+        stats.done_this_month = self.done_count(&active, now);
         stats.monthly = months
             .iter()
             .zip(monthly)
@@ -570,6 +685,18 @@ fn winner_is(account: &Account, winner: &crate::checker::Winner) -> bool {
             .map(|name| !name.is_empty() && name.eq_ignore_ascii_case(&winner.nickname))
             .unwrap_or(false),
     }
+}
+
+/// Même jeu ? L'adresse change avec la langue (`…/fr/20755-acheter-…`, `…/en/20755-buy-…`), pas
+/// son numéro.
+fn same_product(a: &Option<String>, b: &Option<String>) -> bool {
+    fn id(url: &Option<String>) -> Option<&str> {
+        let slug = url.as_deref()?.trim_end_matches('/').rsplit('/').next()?;
+        slug.split('-')
+            .next()
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+    a == b || (id(a).is_some() && id(a) == id(b))
 }
 
 /// Nom lisible d'un jeu à partir de l'adresse de sa page :
@@ -656,33 +783,125 @@ pub fn same_month(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
     a.year() == b.year() && a.month() == b.month()
 }
 
-/// Lit un fichier, en réessayant un peu s'il est occupé (antivirus, synchronisation de dossier).
-fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
-    let mut attempts = 0;
+/// Résultat noté à `at` : le concours est fait pour tout le mois de `now`.
+fn counts_for_month(outcome: Outcome, at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    outcome.done_for_month() && same_month(at, now) && !needs_second_look(outcome, at, now, &Local)
+}
+
+/// Début de mois pendant lequel un « déjà inscrit » peut encore parler du mois précédent.
+const MONTH_START_DAYS: u32 = 2;
+
+/// On ne sait pas à quelle heure Instant Gaming remet les participations à zéro. Un résultat noté
+/// tout au début du mois peut donc concerner le mois précédent : le concours est revérifié une
+/// fois, à partir du 3, au lieu d'être passé pendant tout le mois. S'il était bien fait, le site
+/// répond « déjà inscrit » et il n'est plus reproposé.
+fn needs_second_look<Tz: TimeZone>(
+    outcome: Outcome,
+    at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    zone: &Tz,
+) -> bool {
+    let local = at.with_timezone(zone);
+    let doubtful = match outcome {
+        Outcome::Already => true,
+        // Participation faite ici : douteuse seulement si, ailleurs, le mois n'avait pas commencé.
+        _ => at.month() != local.month(),
+    };
+    doubtful && local.day() <= MONTH_START_DAYS && now.with_timezone(zone).day() > MONTH_START_DAYS
+}
+
+/// Contenu d'un fichier de données ; `None` s'il n'existe pas encore.
+/// Sous Windows, un antivirus ou une synchronisation peut le bloquer un instant : on réessaie.
+fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut attempt = 0;
     loop {
         match fs::read(path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if attempt == 9 => return Err(e),
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(100));
             }
-            other => return other,
         }
     }
 }
 
-fn read_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    match read_patiently(path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(value) => value,
-            Err(_) => {
-                // Fichier abîmé : on le garde de côté plutôt que de l'écraser.
-                let backup = path.with_extension("json.bak");
-                let _ = fs::rename(path, backup);
-                T::default()
-            }
-        },
-        Err(_) => T::default(),
+/// Garde une copie d'un fichier abîmé (`history.json.bak`, puis `history.json.bak2`…), sans
+/// écraser les copies précédentes, et note son nom pour prévenir l'utilisateur.
+fn set_aside(path: &Path, damaged: &mut Vec<String>) {
+    let copy = (1..)
+        .map(|n| match n {
+            1 => path.with_extension("json.bak"),
+            n => path.with_extension(format!("json.bak{n}")),
+        })
+        .find(|p| !p.exists());
+    if let Some(copy) = copy {
+        if fs::rename(path, &copy).is_err() {
+            let _ = fs::copy(path, &copy);
+        }
     }
+    if let Some(name) = path.file_name() {
+        damaged.push(name.to_string_lossy().into_owned());
+    }
+}
+
+/// Le Bloc-notes de Windows peut ajouter une marque invisible en tête de fichier.
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+fn read_json<T: DeserializeOwned + Default>(path: &Path, damaged: &mut Vec<String>) -> T {
+    let parsed = match read_file(path) {
+        Ok(None) => return T::default(),
+        Ok(Some(bytes)) => serde_json::from_slice(without_bom(&bytes)).ok(),
+        Err(_) => None,
+    };
+    parsed.unwrap_or_else(|| {
+        set_aside(path, damaged);
+        from_backup(path).unwrap_or_default()
+    })
+}
+
+/// Le même fichier dans la sauvegarde la plus récente où il est lisible.
+fn from_backup<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let name = path.file_name()?.to_str()?;
+    crate::backup::copies(path.parent()?, name)
+        .find_map(|bytes| serde_json::from_slice(without_bom(&bytes)).ok())
+}
+
+/// Lit une liste. Si le fichier est abîmé, les entrées encore lisibles sont gardées.
+fn read_list<T: DeserializeOwned>(path: &Path, damaged: &mut Vec<String>) -> Vec<T> {
+    let bytes = match read_file(path) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(bytes)) => bytes,
+        Err(_) => {
+            set_aside(path, damaged);
+            return Vec::new();
+        }
+    };
+    let bytes = without_bom(&bytes);
+    serde_json::from_slice(bytes).unwrap_or_else(|_| {
+        set_aside(path, damaged);
+        readable_entries(bytes)
+    })
+}
+
+/// Entrées lisibles d'un tableau JSON abîmé : une entrée inconnue (écrite par une version plus
+/// récente) est passée, et la lecture s'arrête à l'endroit où le fichier est coupé.
+fn readable_entries<T: DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
+    let mut entries = Vec::new();
+    let mut rest = bytes.trim_ascii_start();
+    while let [b'[' | b',', tail @ ..] = rest {
+        let mut values =
+            serde_json::Deserializer::from_slice(tail).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = values.next() else {
+            break;
+        };
+        rest = tail[values.byte_offset()..].trim_ascii_start();
+        entries.extend(serde_json::from_value(value).ok());
+    }
+    entries
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -691,13 +910,22 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     }
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    // Écrit pour de bon sur le disque avant de remplacer l'ancien fichier : une coupure de
-    // courant ne laisse pas un fichier vide.
     let mut file = fs::File::create(&tmp)?;
     file.write_all(&data)?;
+    // Sans cela, une coupure de courant juste après le renommage peut laisser un fichier vide.
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp, path)
+    // Sous Windows, le renommage échoue si un antivirus lit le fichier à ce moment-là.
+    let mut attempt = 0;
+    loop {
+        match fs::rename(&tmp, path) {
+            Err(_) if attempt < 4 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Échappe un champ CSV (guillemets si nécessaire).
@@ -1197,5 +1425,305 @@ mod tests {
         assert_eq!(csv_field("abc"), "abc");
         assert_eq!(csv_field("a,b"), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("giveaway-ig-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const ENTRY: &str =
+        r#"{"code":"A","at":"2026-11-02T10:00:00Z","outcome":"participated","mode":"auto"}"#;
+
+    #[test]
+    fn a_damaged_file_is_never_overwritten() {
+        let dir = temp("damaged");
+        let path = dir.join(HISTORY_FILE);
+        // Octets invalides (pas de l'UTF-8), puis un autre fichier abîmé : deux copies.
+        let mut invalid = format!("[{ENTRY}]").into_bytes();
+        invalid[10] = 0xff;
+        fs::write(&path, &invalid).unwrap();
+        let store = Store::load(&dir);
+        assert_eq!(store.damaged, vec![HISTORY_FILE.to_string()]);
+        store.save_history().unwrap();
+        fs::write(&path, b"[second").unwrap();
+        Store::load(&dir).save_history().unwrap();
+        assert_eq!(fs::read(dir.join("history.json.bak")).unwrap(), invalid);
+        assert_eq!(fs::read(dir.join("history.json.bak2")).unwrap(), b"[second");
+        assert!(Store::load(&dir).damaged.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn readable_entries_of_a_damaged_list_are_kept() {
+        let dir = temp("entries");
+        let path = dir.join(HISTORY_FILE);
+        let unknown =
+            r#"{"code":"B","at":"2026-11-02T10:00:00Z","outcome":"nouveau","mode":"auto"}"#;
+        // Une entrée d'une version plus récente, puis un fichier coupé en pleine écriture.
+        for (text, kept) in [
+            (format!("[{ENTRY},{unknown}, {ENTRY}]"), 2),
+            (format!("[\n  {ENTRY},\n  {ENTRY},\n  {{\"code\":\"C"), 2),
+            ("\0\0\0\0".to_string(), 0),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(Store::load(&dir).history.len(), kept);
+            // Au démarrage suivant, sans rien avoir modifié : toujours là.
+            let again = Store::load(&dir);
+            assert_eq!(again.history.len(), kept);
+            assert!(again.damaged.is_empty());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_edited_with_notepad_is_still_read() {
+        let dir = temp("bom");
+        fs::write(dir.join(HISTORY_FILE), format!("\u{feff}[{ENTRY}]")).unwrap();
+        let store = Store::load(&dir);
+        assert_eq!(store.history.len(), 1);
+        assert!(store.damaged.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_giveaways_go_last_and_done_ones_after_them() {
+        let mut store = Store::in_memory();
+        let now = Utc::now();
+        for code in ["E1", "DONE", "E2", "C1", "NEW"] {
+            store.merge_codes(&[(code.into(), "s".into())], now);
+            store.set_status(code, Status::Active, now);
+        }
+        for (code, outcome) in [
+            ("E1", Outcome::Error),
+            ("E2", Outcome::Error),
+            ("C1", Outcome::Captcha),
+            ("DONE", Outcome::Participated),
+        ] {
+            store.record(MAIN_ACCOUNT, code, outcome, SessionMode::Auto, None, now);
+        }
+        assert_eq!(store.session_queue(now), vec!["NEW", "E1", "E2", "C1"]);
+        store.settings.skip_done_this_month = false;
+        assert_eq!(
+            store.session_queue(now),
+            vec!["NEW", "E1", "E2", "C1", "DONE"]
+        );
+    }
+
+    #[test]
+    fn reopening_a_page_keeps_the_participation() {
+        let mut store = Store::in_memory();
+        let now = Utc::now();
+        store.merge_codes(&[("A".into(), "s".into())], now);
+        store.set_status("A", Status::Active, now);
+        for (outcome, mode) in [
+            (Outcome::Participated, SessionMode::Auto),
+            (Outcome::Opened, SessionMode::Manual),
+        ] {
+            store.record(MAIN_ACCOUNT, "A", outcome, mode, None, now);
+        }
+        assert!(store.session_queue(now).is_empty());
+    }
+
+    #[test]
+    fn a_win_is_not_announced_again_in_another_language() {
+        use crate::checker::Winner;
+        let mut store = Store::in_memory();
+        let now = Utc::now();
+        store.accounts.get_mut(MAIN_ACCOUNT).unwrap().name = Some("Moi".into());
+        let mut wins = |path: &str| {
+            let winner = Winner {
+                nickname: "Moi".into(),
+                profile: None,
+                product_url: Some(format!("https://www.instant-gaming.com/{path}")),
+            };
+            store.record_wins("X", &[winner], now).len()
+        };
+        assert_eq!(wins("fr/20755-acheter-assetto-corsa-rally-pc-steam/"), 1);
+        assert_eq!(wins("en/20755-buy-assetto-corsa-rally-pc-steam/"), 0);
+        // Un autre jeu : un autre gain.
+        assert_eq!(wins("en/9-buy-elden-ring-pc-steam/"), 1);
+        store.forget_account_data(MAIN_ACCOUNT);
+        assert!(store.meta.wins.is_empty());
+    }
+
+    #[test]
+    fn already_entered_on_the_first_days_is_checked_again_once() {
+        let day = |d: u32| {
+            Local
+                .with_ymd_and_hms(2026, 11, d, 12, 0, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let mut store = Store::in_memory();
+        store.merge_codes(&[("OLD".into(), "s".into())], day(1));
+        store.set_status("OLD", Status::Active, day(1));
+        let already = |store: &mut Store, at| {
+            store.record(
+                MAIN_ACCOUNT,
+                "OLD",
+                Outcome::Already,
+                SessionMode::Auto,
+                None,
+                at,
+            )
+        };
+        already(&mut store, day(1));
+        // Pas de nouvelle visite à chaque session pendant les deux premiers jours.
+        assert!(store.session_queue(day(1)).is_empty());
+        assert!(store.session_queue(day(2)).is_empty());
+        // Revérifié à partir du 3, une seule fois.
+        assert_eq!(store.session_queue(day(3)), vec!["OLD"]);
+        assert_eq!(store.stats(day(3)).done_this_month, 0);
+        already(&mut store, day(3));
+        assert!(store.session_queue(day(3)).is_empty());
+        assert!(store.session_queue(day(28)).is_empty());
+        assert_eq!(store.stats(day(28)).done_this_month, 1);
+    }
+
+    #[test]
+    fn an_entry_made_here_is_doubted_only_ahead_of_utc() {
+        use chrono::FixedOffset;
+        let at = |month, day, hour, zone: &FixedOffset| {
+            zone.with_ymd_and_hms(2026, month, day, hour, 0, 0)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let doubt =
+            |from, to, zone: &FixedOffset| needs_second_look(Outcome::Participated, from, to, zone);
+        // Auckland : le 1er à midi, c'est encore le mois précédent en temps universel.
+        let east = FixedOffset::east_opt(13 * 3600).unwrap();
+        assert!(!doubt(at(11, 1, 12, &east), at(11, 2, 12, &east), &east));
+        assert!(doubt(at(11, 1, 12, &east), at(11, 3, 12, &east), &east));
+        assert!(!doubt(at(11, 1, 14, &east), at(11, 3, 12, &east), &east));
+        // Los Angeles : le dernier soir du mois n'est pas reproposé en boucle.
+        let west = FixedOffset::west_opt(7 * 3600).unwrap();
+        assert!(!doubt(at(10, 31, 18, &west), at(10, 31, 19, &west), &west));
+        assert!(!doubt(at(11, 1, 0, &west), at(11, 3, 12, &west), &west));
+    }
+
+    #[test]
+    fn a_damaged_file_is_completed_from_the_latest_backup() {
+        use crate::backup::{create, Reason};
+        let dir = temp("recover");
+        let at = |day| Utc.with_ymd_and_hms(2026, 11, day, 12, 0, 0).unwrap();
+        let mut store = Store::load(&dir);
+        store.settings.seconds_per_giveaway = 11.0;
+        store.accounts.get_mut(MAIN_ACCOUNT).unwrap().name = Some("Panda".into());
+        store.meta.last_sync = Some(at(5));
+        let codes = ["A", "B", "C"].map(|c| (c.to_string(), "s".to_string()));
+        store.merge_codes(&codes, at(1));
+        store.find_mut("C").unwrap().ignored = true;
+        let done = |store: &mut Store, code: &str, day| {
+            store.record(
+                MAIN_ACCOUNT,
+                code,
+                Outcome::Participated,
+                SessionMode::Auto,
+                None,
+                at(day),
+            )
+        };
+        done(&mut store, "A", 5);
+        store.history.push(HistoryEntry {
+            account: Some("removed".into()),
+            ..store.history[0].clone()
+        });
+        let save = |store: &Store| {
+            store.save_settings().unwrap();
+            store.save_accounts().unwrap();
+            store.save_meta().unwrap();
+            store.save_giveaways().unwrap();
+            store.save_history().unwrap();
+        };
+        save(&store);
+        create(&dir, None, "2.4.0", Reason::Weekly, at(6)).unwrap();
+        store.history.pop();
+        done(&mut store, "B", 7);
+        save(&store);
+        // Sauvegarde plus récente, mais prise quand les fichiers étaient déjà abîmés.
+        let history = fs::read_to_string(dir.join(HISTORY_FILE)).unwrap();
+        for file in [SETTINGS_FILE, ACCOUNTS_FILE, META_FILE, GIVEAWAYS_FILE] {
+            fs::write(dir.join(file), b"\0\0\0\0").unwrap();
+        }
+        let newer = create(&dir, None, "2.4.1", Reason::Update, at(8)).unwrap();
+
+        for first in [true, false] {
+            let store = Store::load(&dir);
+            assert_eq!(store.damaged.is_empty(), !first);
+            assert_eq!(store.settings.seconds_per_giveaway, 11.0);
+            assert_eq!(store.accounts.active().name.as_deref(), Some("Panda"));
+            assert_eq!(store.meta.last_sync, Some(at(5)));
+            assert_eq!(store.giveaways.len(), 3);
+            assert!(store.giveaways.iter().any(|g| g.code == "C" && g.ignored));
+            // B : fait après la sauvegarde, connu par l'historique.
+            assert!(store.session_queue(at(9)).is_empty());
+        }
+
+        // Historique coupé avant B : repris de la sauvegarde la plus récente, sans doublon.
+        let cut = history.rfind('{').unwrap();
+        fs::write(dir.join(HISTORY_FILE), &history[..cut]).unwrap();
+        let codes = |store: &Store| -> Vec<String> {
+            store.history.iter().map(|h| h.code.clone()).collect()
+        };
+        assert_eq!(codes(&Store::load(&dir)), vec!["A", "B"]);
+        // Illisible là aussi : la sauvegarde d'avant sert, sans le compte retiré entre-temps.
+        for file in [
+            dir.join(HISTORY_FILE),
+            dir.join("backups").join(&newer.id).join(HISTORY_FILE),
+        ] {
+            fs::write(file, b"\0\0").unwrap();
+        }
+        assert_eq!(codes(&Store::load(&dir)), vec!["A"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn another_instant_gaming_account_starts_from_scratch() {
+        let at = |day| Utc.with_ymd_and_hms(2026, 11, day, 12, 0, 0).unwrap();
+        let mut store = Store::in_memory();
+        store.merge_codes(&[("A".into(), "s".into())], at(5));
+        store.set_status("A", Status::Active, at(5));
+        let sign_in = |store: &mut Store, profile: &str, day| {
+            let account = store.accounts.get_mut(MAIN_ACCOUNT).unwrap();
+            account.signed_in_as(profile.into(), at(day))
+        };
+        let enter = |store: &mut Store, day| {
+            store.record(
+                MAIN_ACCOUNT,
+                "A",
+                Outcome::Participated,
+                SessionMode::Auto,
+                None,
+                at(day),
+            )
+        };
+        sign_in(&mut store, "first-1a2b", 5);
+        enter(&mut store, 6);
+        // Déconnexion puis reconnexion au même compte : rien ne change.
+        store
+            .accounts
+            .get_mut(MAIN_ACCOUNT)
+            .unwrap()
+            .forget_identity();
+        sign_in(&mut store, "First-1a2b", 7);
+        assert!(store.session_queue(at(8)).is_empty());
+        // Autre compte Instant Gaming : il n'a encore participé à rien ce mois-ci.
+        store
+            .accounts
+            .get_mut(MAIN_ACCOUNT)
+            .unwrap()
+            .forget_identity();
+        assert_eq!(store.accounts.active().profile, None);
+        sign_in(&mut store, "second-3c4d", 9);
+        assert_eq!(store.session_queue(at(10)), vec!["A"]);
+        assert_eq!(store.stats(at(10)).done_this_month, 0);
+        enter(&mut store, 10);
+        assert!(store.session_queue(at(11)).is_empty());
+        assert_eq!(store.stats(at(11)).done_this_month, 1);
+        assert_eq!(store.history.len(), 2);
     }
 }

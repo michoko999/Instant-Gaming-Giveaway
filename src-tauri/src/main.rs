@@ -4,6 +4,7 @@
 mod automation;
 mod backup;
 mod checker;
+mod closing;
 mod commands;
 mod lock;
 mod model;
@@ -47,6 +48,9 @@ fn main() {
             let version = env!("CARGO_PKG_VERSION");
             backup::before_upgrade(&paths.data, version);
             let mut store = Store::load(&paths.data);
+            if store.damaged.is_empty() {
+                backup::weekly(&paths.data, version, chrono::Utc::now());
+            }
             if store.meta.app_version.as_deref() != Some(version) {
                 store.meta.app_version = Some(version.to_string());
                 let _ = store.save_meta();
@@ -57,7 +61,9 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Giveaway IG")
                 .inner_size(1280.0, 860.0)
-                .min_inner_size(1000.0, 700.0)
+                .min_inner_size(720.0, 520.0)
+                // Petit écran ou affichage agrandi (125 %, 150 %) : la fenêtre s'y adapte.
+                .prevent_overflow()
                 .center()
                 .theme(Some(tauri::Theme::Dark))
                 .data_directory(webview_dir)
@@ -66,15 +72,24 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte l'application.
-            if window.label() == "main" {
-                if let WindowEvent::Destroyed = event {
-                    // Fermée pendant une session : les dernières participations sont gardées.
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } if closing::must_ask(window) => {
+                    api.prevent_close();
+                    closing::ask(window);
+                }
+                // Fermer la fenêtre principale ferme aussi la fenêtre Instant Gaming et quitte
+                // l'application.
+                WindowEvent::Destroyed => {
+                    // Fermée pendant une vérification de la liste : ce qui a déjà été lu est gardé.
                     if let Some(state) = window.try_state::<AppState>() {
                         state.save_before_exit();
                     }
                     window.app_handle().exit(0);
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -87,6 +102,7 @@ fn main() {
             commands::remove_source,
             commands::sync_lists,
             commands::check_giveaways,
+            commands::cancel_check,
             commands::list_giveaways,
             commands::set_ignored,
             commands::import_list,

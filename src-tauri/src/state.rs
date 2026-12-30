@@ -10,9 +10,10 @@ use reqwest::Client;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::Notify;
 
 use crate::automation::Report;
-use crate::session::Control;
+use crate::session::{Control, Progress};
 use crate::store::Store;
 
 /// Nom du dossier créé à côté de l'exécutable en mode portable.
@@ -115,21 +116,25 @@ impl AppPaths {
     /// comptes retirés qui n'avaient pas pu être supprimés.
     pub fn apply_pending_reset(&self) {
         let marker = self.data.join(RESET_MARKER);
-        if marker.exists() {
-            let _ = std::fs::remove_dir_all(&self.webview);
+        // Le marqueur n'est retiré qu'une fois le dossier vraiment supprimé : sinon la connexion
+        // que l'utilisateur a demandé d'effacer resterait sur l'ordinateur sans qu'il le sache.
+        if marker.exists() && remove_profile(&self.webview) {
             let _ = std::fs::remove_file(marker);
         }
         let list = self.data.join(PENDING_DELETE);
         if let Ok(text) = std::fs::read_to_string(&list) {
             let profiles = self.data.join(PROFILES_DIR);
-            for name in text
+            let left: Vec<&str> = text
                 .lines()
                 .map(str::trim)
                 .filter(|l| crate::model::valid_account_id(l))
-            {
-                let _ = std::fs::remove_dir_all(profiles.join(name));
+                .filter(|name| !remove_profile(&profiles.join(name)))
+                .collect();
+            if left.is_empty() {
+                let _ = std::fs::remove_file(list);
+            } else {
+                let _ = std::fs::write(list, left.join("\n") + "\n");
             }
-            let _ = std::fs::remove_file(list);
         }
     }
 
@@ -185,6 +190,22 @@ impl AppPaths {
     }
 }
 
+/// Supprime un profil de navigation. Le navigateur de la fermeture précédente peut encore le
+/// tenir quelques instants (Windows) : on insiste un peu. `true` si le dossier n'existe plus.
+fn remove_profile(dir: &Path) -> bool {
+    for attempt in 0..10 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => {}
+        }
+    }
+    false
+}
+
 /// Dossier de l'application portable : celui de l'exécutable, ou sous Linux celui du fichier
 /// `.AppImage` (l'AppImage s'exécute depuis un dossier temporaire en lecture seule et indique
 /// son vrai emplacement dans la variable `APPIMAGE`).
@@ -220,6 +241,8 @@ fn is_writable_dir(dir: &Path) -> bool {
 pub fn http_client() -> Client {
     Client::builder()
         .user_agent(USER_AGENT)
+        // Aussi pour les redirections : une liste en https ne peut pas renvoyer vers du http.
+        .https_only(true)
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))
         .build()
@@ -232,7 +255,13 @@ pub struct AppState {
     pub client: Client,
     /// Synchronisation ou vérification en cours.
     pub busy: AtomicBool,
+    /// Demande d'arrêt de la vérification de la liste.
+    pub cancel_check: Notify,
+    /// Confirmation de fermeture affichée, ou fermeture en cours.
+    pub closing: AtomicBool,
     pub session: Mutex<Option<UnboundedSender<Control>>>,
+    /// Dernière progression envoyée à l'interface pendant la session en cours.
+    pub progress: Mutex<Option<Progress>>,
     pub reports: Mutex<Option<UnboundedSender<Report>>>,
     /// Script injecté à chaque page chargée dans la fenêtre Instant Gaming.
     pub ig_script: Mutex<Option<String>>,
@@ -253,7 +282,10 @@ impl AppState {
             store: Mutex::new(store),
             client: http_client(),
             busy: AtomicBool::new(false),
+            cancel_check: Notify::new(),
+            closing: AtomicBool::new(false),
             session: Mutex::new(None),
+            progress: Mutex::new(None),
             reports: Mutex::new(None),
             ig_script: Mutex::new(None),
             ig_hide_on_close: AtomicBool::new(false),
@@ -281,12 +313,15 @@ impl AppState {
         }
     }
 
-    /// Écrit l'historique avant de quitter (pendant une session, il ne l'est que de temps en
-    /// temps). N'attend pas le verrou longtemps : une restauration le garde jusqu'au redémarrage.
+    /// Écrit le suivi avant de quitter : une vérification de la liste en cours n'est écrite qu'à la
+    /// fin, et la dernière écriture d'une session a pu échouer. N'attend pas le verrou longtemps :
+    /// une restauration le garde jusqu'au redémarrage.
     pub fn save_before_exit(&self) {
         for _ in 0..20 {
             if let Ok(store) = self.store.try_lock() {
                 let _ = store.save_history();
+                let _ = store.save_giveaways();
+                let _ = store.save_meta();
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -371,5 +406,38 @@ mod tests {
             ),
             Some(PathBuf::from("/opt/app"))
         );
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_deleted_is_tried_again_next_time() {
+        let data = std::env::temp_dir().join(format!("giveaway-ig-reset-{}", std::process::id()));
+        let paths = AppPaths {
+            webview: data.join("webview"),
+            data: data.clone(),
+            portable: true,
+            setup: Setup::Portable,
+        };
+        let (locked, free) = ("a1b2c3", "d4e5f6");
+        std::fs::create_dir_all(paths.profile_dir(free)).unwrap();
+        // Un fichier à la place du dossier : la suppression échoue, comme avec un dossier occupé.
+        std::fs::write(paths.profile_dir(locked), b"x").unwrap();
+        std::fs::write(&paths.webview, b"x").unwrap();
+        std::fs::write(data.join(PENDING_DELETE), format!("{locked}\n{free}\n")).unwrap();
+        paths.request_webview_reset();
+
+        paths.apply_pending_reset();
+        assert!(!paths.profile_dir(free).exists());
+        assert!(data.join(RESET_MARKER).exists());
+        let left = std::fs::read_to_string(data.join(PENDING_DELETE)).unwrap();
+        assert_eq!(left.trim(), locked);
+
+        // Le dossier est libéré : tout est effacé, plus rien n'est en attente.
+        std::fs::remove_file(paths.profile_dir(locked)).unwrap();
+        std::fs::remove_file(&paths.webview).unwrap();
+        std::fs::create_dir_all(&paths.webview).unwrap();
+        paths.apply_pending_reset();
+        assert!(!paths.webview.exists());
+        assert!(!data.join(RESET_MARKER).exists() && !data.join(PENDING_DELETE).exists());
+        std::fs::remove_dir_all(&data).unwrap();
     }
 }
