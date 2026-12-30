@@ -58,6 +58,27 @@ jobs:
           Get-Content out/SHA256SUMS.txt
           "### Empreintes SHA-256`n`n" + (($lines | ForEach-Object { "    $_" }) -join "`n") >> $env:GITHUB_STEP_SUMMARY
 
+      # La vraie application, lancée ici : reprise des données de la dernière version publiée, puis
+      # affichage de chaque écran. Aucun site contacté.
+      - name: Essai de l'application
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: out/GiveawayIG.exe
+          OLD_APP: publiee/GiveawayIG.exe
+          SHOTS: captures
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern GiveawayIG.exe --dir publiee
+          node --test tests/windows.test.mjs
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: captures-windows
+          path: captures
+          retention-days: 7
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v7
         with:
           name: GiveawayIG-windows
