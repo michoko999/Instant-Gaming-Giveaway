@@ -268,7 +268,7 @@ cargo test --manifest-path src-tauri/Cargo.toml      # testy rdzenia w Ruście
 ```
 src/                 Interfejs (Svelte 5 + TypeScript)
   screens/           Ekrany: kreator, start, sesja, podsumowanie, giveawaye, historia, ustawienia
-  lib/               Rozgwieżdżone niebo, pierścień, wykres, stan globalny, tłumaczenia (lib/i18n)
+  lib/               Rozgwieżdżone niebo, galaktyka giveawayów, wykres, stan globalny, tłumaczenia (lib/i18n)
 src-tauri/           Aplikacja w Ruście (Tauri 2)
   src/sources.rs     Listy: JSON społeczności, CSV, strony internetowe, wklejone linki
   src/checker.rs     Sprawdzanie statusu giveawayów

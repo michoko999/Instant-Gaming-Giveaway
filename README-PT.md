@@ -268,7 +268,7 @@ cargo test --manifest-path src-tauri/Cargo.toml      # testes do núcleo em Rust
 ```
 src/                 Interface (Svelte 5 + TypeScript)
   screens/           Ecrãs: assistente, início, sessão, resumo, giveaways, histórico, definições
-  lib/               Céu estrelado, anel, gráfico, estado global, traduções (lib/i18n)
+  lib/               Céu estrelado, galáxia dos giveaways, gráfico, estado global, traduções (lib/i18n)
 src-tauri/           Aplicação Rust (Tauri 2)
   src/sources.rs     Listas: JSON da comunidade, CSV, páginas web, links colados
   src/checker.rs     Verificação do estado dos giveaways
